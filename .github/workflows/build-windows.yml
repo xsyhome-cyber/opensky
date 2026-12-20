@@ -3,8 +3,6 @@ on:
   push:
     branches: [main, skydive-plus]
     tags: ["v*"]
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -34,6 +32,37 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Run formatting and unit tests
         run: npm run check
+      - name: Cache compiled Whisper & Llama Windows servers
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            vendor/whisper/win-x64
+            vendor/llama/win-x64
+          key: win-x64-servers-${{ hashFiles('scripts/whisper.js', 'scripts/llama.js', 'scripts/native-build.js', 'packaging/servers/**', 'app/whisper.js', 'app/on-device.js') }}
+      - name: Resolve direct makensis.exe binary to avoid cmd.exe quote mangling
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const w = require("./node_modules/app-builder-lib/out/toolsets/windows");
+            const { build } = require("./package.json");
+            w.getMakeNsisPath(build.toolsets.nsis).then((info) => {
+              const bundle = path.dirname(info.path);
+              const winDir = path.join(bundle, "windows");
+              const exe = path.join(winDir, "Bin", "makensis.exe");
+              if (!fs.existsSync(exe)) throw new Error("Missing " + exe);
+              const elevate = path.join(bundle, "elevate.exe");
+              if (fs.existsSync(elevate)) {
+                fs.copyFileSync(elevate, path.join(winDir, "elevate.exe"));
+              }
+              fs.appendFileSync(
+                process.env.GITHUB_ENV,
+                `ELECTRON_BUILDER_NSIS_DIR=${winDir}\nELECTRON_BUILDER_NSIS_RESOURCES_DIR=${bundle}\n`,
+              );
+              console.log("Resolved native makensis.exe:", exe);
+            });
+          '
       - name: Build bundled Whisper & Llama servers and package Windows x64 artifacts
         run: npm run dist:win
       - name: Verify packaged Whisper & Llama servers and record SHA-256 checksums
