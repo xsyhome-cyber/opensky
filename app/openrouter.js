@@ -12,14 +12,16 @@ async function catalog(request = fetch) {
 }
 
 // Short answers matter more than long thinking for one click at a time.
-const quick = (model) =>
-  ["google/gemini-3.5-flash", "google/gemini-4-neon"].includes(model) ||
-  model.startsWith("openai/gpt-6")
+const quick = (model = "") =>
+  /^(?:google\/gemini-(?:2\.5|3|4)|openai\/(?:gpt-[56]|o[34])|qwen\/qwen3|deepseek\/deepseek-r1)/i.test(
+    model,
+  )
     ? { reasoning: { effort: "low" } }
     : {};
 
 class OpenRouter extends ChatCompletions {
   static stream = true;
+  static correctBatchSize = true;
   static label = "OpenRouter";
   static endpoint = "https://openrouter.ai/api/v1/chat/completions";
   static headers = { "X-Title": "Opensky" };
@@ -36,6 +38,7 @@ class OpenRouter extends ChatCompletions {
 // with every model that can see the screen, not only those that hear audio.
 class OpenRouterText extends WhisperGateway {
   static stream = true;
+  static correctBatchSize = true;
   static label = OpenRouter.label;
   static endpoint = OpenRouter.endpoint;
   static headers = OpenRouter.headers;
@@ -43,4 +46,4 @@ class OpenRouterText extends WhisperGateway {
     return quick(this.model);
   }
 }
-module.exports = { OpenRouter, OpenRouterText, catalog };
+module.exports = { OpenRouter, OpenRouterText, catalog, quick };

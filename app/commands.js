@@ -31,15 +31,92 @@ const aliases = {
   "microsoft edge": "edge",
   "microsoft word": "word",
   "microsoft excel": "excel",
+  "microsoft powerpoint": "powerpoint",
+  ppt: "powerpoint",
   "microsoft teams": "teams",
   "visual studio code": "vscode",
   "vs code": "vscode",
+  weixin: "wechat",
   finder: "files",
   "file explorer": "files",
   "system settings": "settings",
   "system preferences": "settings",
   "photo booth": "camera",
   "apple music": "music",
+};
+const chineseAppNames = {
+  记事本: "notepad",
+  記事本: "notepad",
+  设置: "settings",
+  設定: "settings",
+  系统设置: "settings",
+  系統設定: "settings",
+  文件管理器: "files",
+  资源管理器: "files",
+  文件资源管理器: "files",
+  檔案總管: "files",
+  访达: "files",
+  下载: "downloads",
+  下載: "downloads",
+  下载文件夹: "downloads",
+  下載資料夾: "downloads",
+  桌面: "desktop",
+  文档: "documents",
+  文檔: "documents",
+  文档文件夹: "documents",
+  圖片: "pictures",
+  图片: "pictures",
+  视频: "videos",
+  影片: "videos",
+  日历: "calendar",
+  行事曆: "calendar",
+  邮件: "mail",
+  郵件: "mail",
+  相机: "camera",
+  相機: "camera",
+  音乐: "music",
+  音樂: "music",
+  计算器: "calculator",
+  計算機: "calculator",
+  浏览器: "browser",
+  瀏覽器: "browser",
+  微信: "wechat",
+  飞书: "feishu",
+  飛書: "feishu",
+  钉钉: "dingtalk",
+  釘釘: "dingtalk",
+};
+const chineseQuickActions = {
+  点击: { action: "click" },
+  點擊: { action: "click" },
+  点一下: { action: "click" },
+  點一下: { action: "click" },
+  单击: { action: "click" },
+  單擊: { action: "click" },
+  双击: { action: "double_click" },
+  雙擊: { action: "double_click" },
+  点两下: { action: "double_click" },
+  點兩下: { action: "double_click" },
+  右键: { action: "right_click" },
+  右鍵: { action: "right_click" },
+  右键点击: { action: "right_click" },
+  右鍵點擊: { action: "right_click" },
+  复制: { action: "press", text: "primary+c" },
+  複製: { action: "press", text: "primary+c" },
+  粘贴: { action: "press", text: "primary+v" },
+  貼上: { action: "press", text: "primary+v" },
+  剪切: { action: "press", text: "primary+x" },
+  剪下: { action: "press", text: "primary+x" },
+  全选: { action: "press", text: "primary+a" },
+  全選: { action: "press", text: "primary+a" },
+  撤销: { action: "press", text: "primary+z" },
+  復原: { action: "press", text: "primary+z" },
+  保存: { action: "press", text: "primary+s" },
+  儲存: { action: "press", text: "primary+s" },
+  回车: { action: "press", text: "enter" },
+  按回车: { action: "press", text: "enter" },
+  按下回车键: { action: "press", text: "enter" },
+  按回車: { action: "press", text: "enter" },
 };
 // "Chrome", "Google Chrome.app" and "Safari" mean listed programs.
 function appName(text) {
@@ -170,13 +247,37 @@ function local(input, language, platform = process.platform) {
   const label = /^label ([\s\S]+)$/i.exec(input.trim());
   if (label) return { action: "label", text: label[1], x: 500, y: 400 };
   if (chineseCommands(language)) {
-    if (
-      /^(?:打开|打開|开启|開啟) *(?:Google +)?Chrome[。！.!]?$/i.test(
-        input.trim(),
-      )
-    )
-      return { action: "open", text: "chrome" };
-    const arrow = /^按下?向([左右上下])[键鍵][。！.!]?$/.exec(input.trim());
+    const zhTyped = /^(?:输入|輸入) ([\s\S]+)$/.exec(input.trimStart());
+    if (zhTyped && zhTyped[1].trim())
+      return { action: "type", text: zhTyped[1] };
+    const trimmed = input.trim();
+    if (!/[?？]$/.test(trimmed)) {
+      const bare = trimmed.replace(/[。！.!]$/, "").trim();
+      if (Object.hasOwn(chineseQuickActions, bare))
+        return { ...chineseQuickActions[bare] };
+      if (bare === "刷新" || bare === "重新整理")
+        return {
+          action: "press",
+          text: platform === "darwin" ? "primary+r" : "ctrl+r",
+        };
+      const zhOpen =
+        /^(?:[请請]?(?:帮我|幫我)?)?(?:打开|打開|开启|開啟) *([A-Za-z0-9\u4e00-\u9fff ]+?)$/.exec(
+          bare,
+        );
+      if (zhOpen) {
+        const raw = zhOpen[1].trim();
+        const name = Object.hasOwn(chineseAppNames, raw)
+          ? chineseAppNames[raw]
+          : appName(raw);
+        if (
+          folders.includes(name) ||
+          Object.hasOwn(programs, name) ||
+          (platform === "win32" && windowsApps.includes(name))
+        )
+          return { action: "open", text: name };
+      }
+    }
+    const arrow = /^按下?向([左右上下])[键鍵][。！.!]?$/.exec(trimmed);
     if (arrow) return { action: "press", text: arrows[arrow[1]] };
   }
   const text = spoken(input);
@@ -223,6 +324,39 @@ function local(input, language, platform = process.platform) {
     if (chordOnly.test(press)) return { action: "press", text: press };
   }
   if (text === "click") return { action: "click" };
+  if (
+    /^(?:hold|press and hold)$/.test(text) ||
+    (chineseCommands(language) &&
+      /^(?:长按|長按)[。！？.!?]?$/.test(input.trim()))
+  )
+    return { action: "hold", ms: 600 };
+  const holdFor =
+    /^(?:hold|press and hold)(?: for)? (\d+)(?: seconds?|s)?$/.exec(text) ||
+    (chineseCommands(language) &&
+      /^(?:长按|長按)\s*(\d+)\s*秒[。！？.!?]?$/.exec(input.trim()));
+  if (holdFor && +holdFor[1] >= 1 && +holdFor[1] <= 10)
+    return { action: "hold", ms: +holdFor[1] * 1000 };
+  const dragCmd =
+    /^drag(?: from)? (\d{1,4})[, ]+(\d{1,4}) to (\d{1,4})[, ]+(\d{1,4})$/.exec(
+      text,
+    ) ||
+    (chineseCommands(language) &&
+      /^(?:把鼠标|将鼠标)?[从從]\s*(\d{1,4})[,， ]+(\d{1,4})\s*(?:拖到|拖拽到|拖动到|拖至)\s*(\d{1,4})[,， ]+(\d{1,4})[。！？.!?]?$/.exec(
+        input.trim(),
+      ));
+  if (dragCmd) {
+    const [, x, y, toX, toY] = dragCmd.map(Number);
+    if ([x, y, toX, toY].every((n) => n >= 0 && n <= 1000))
+      return { action: "drag", x, y, toX, toY };
+  }
+  if (
+    /^(?:clear (?:the )?(?:marks|annotations|drawings|screen))$/.test(text) ||
+    (chineseCommands(language) &&
+      /^(?:清除|清空)(?:标注|標註|标记|標記|画笔|畫筆|屏幕标注|螢幕標註)[。！？.!?]?$/u.test(
+        input.trim(),
+      ))
+  )
+    return { action: "clear_marks" };
   const record = /^record (\d+)(?: seconds?)?$/.exec(text);
   if (record) return { action: "record", seconds: +record[1] };
   return quickCommand(input, language);
@@ -233,6 +367,7 @@ function navigation(step) {
   return (
     step?.action === "scroll" ||
     step?.action === "open" ||
+    step?.action === "clear_marks" ||
     (step?.action === "press" &&
       /^(?:primary\+[0-9tfl=-]|ctrl\+(?:shift\+)?tab|pageup|pagedown|left|right|up|down)$/.test(
         step.text,
@@ -282,23 +417,29 @@ const actions = [
   "click",
   "double_click",
   "right_click",
+  "hold",
+  "drag",
   "scroll",
   "press",
   "type",
   "label",
   "box",
   "line",
+  "ring",
+  "arrow",
+  "clear_marks",
   "copy_region",
   "record",
   "wait",
 ];
+const markColors = ["accent", "ice", "ok", "warn"];
 const { effects } = require("./controls/cost");
 const number = { type: "number", minimum: 0, maximum: 1000 };
 const maxSteps = 8;
 const tool = {
   type: "function",
   name: "desktop",
-  description: `Perform 1–${maxSteps} ordered actions per call, including waits. All positions and dimensions use 0 to 1000 on each axis. For copy_region give x, y, w and h of the requested image. To copy text, use the app's Copy command. Inspect the new screen before the next batch.`,
+  description: `Perform 1–${maxSteps} ordered actions per call, including waits. All positions and dimensions use 0 to 1000 on each axis. Batch predictable sequences into one call (for example: click a text field, type text and press enter, with at most one click/drag/hold before inspecting the updated screen). Use drag with x, y, toX, toY (and optional ms hold before moving) to press-and-drag sliders, text selections, cards, files or windows. Use hold with x, y (and optional ms, 100–10000) to long-press. Use ring (x,y), arrow (x,y,toX,toY), box (x,y,w,h), line or label (with optional text and color) for visual on-screen guidance, and clear_marks to remove marks. For copy_region give x, y, w and h of the requested image. To copy text, use the app's Copy command. Inspect the new screen before the next batch.`,
   parameters: {
     type: "object",
     required: ["steps"],
@@ -314,8 +455,23 @@ const tool = {
             action: { type: "string", enum: actions },
             x: number,
             y: number,
+            toX: number,
+            toY: number,
             w: number,
             h: number,
+            ms: {
+              type: "integer",
+              minimum: 0,
+              maximum: 10000,
+              description:
+                "Hold duration in ms: 100–10000 for hold (default 600), or 0–5000 pre-drag long-press for drag (default 120).",
+            },
+            color: {
+              type: "string",
+              enum: markColors,
+              description:
+                "Optional overlay color theme for label, box, line, ring or arrow.",
+            },
             text: {
               type: "string",
               description:
@@ -360,10 +516,18 @@ function validate(steps) {
     throw new InvalidStepCount(`Expected 1–${maxSteps} actions`);
   for (const s of steps) {
     if (!s || !actions.includes(s.action)) throw Error("Unsupported action");
-    const { action: a, x, y, w, h } = s;
+    const { action: a, x, y, w, h, toX, toY, ms, color } = s;
+    if (color != null && !markColors.includes(color))
+      throw Error("Unsupported mark color");
     if (
       ["open", "type", "press", "label"].includes(a) &&
       (typeof s.text !== "string" || !s.text || s.text.length > 5000)
+    )
+      throw Error("Invalid text");
+    if (
+      ["box", "line", "ring", "arrow"].includes(a) &&
+      s.text != null &&
+      (typeof s.text !== "string" || s.text.length > 5000)
     )
       throw Error("Invalid text");
     if (a === "open") {
@@ -385,13 +549,39 @@ function validate(steps) {
     )
       throw Error("Record 1–15 seconds");
     if (
-      ["move", "label", "line", "box", "copy_region"].includes(a) ||
+      a === "hold" &&
+      ms != null &&
+      (!Number.isInteger(ms) || ms < 100 || ms > 10000)
+    )
+      throw Error("Hold 100–10000 ms");
+    if (
+      a === "drag" &&
+      ms != null &&
+      (!Number.isInteger(ms) || ms < 0 || ms > 5000)
+    )
+      throw Error("Drag hold 0–5000 ms");
+    if (
+      [
+        "move",
+        "drag",
+        "label",
+        "line",
+        "box",
+        "ring",
+        "arrow",
+        "copy_region",
+      ].includes(a) ||
       x != null ||
       y != null
     ) {
       if (![x, y].every((n) => Number.isFinite(n) && n >= 0 && n <= 1000))
         throw new InvalidPosition("Invalid position");
     }
+    if (
+      (a === "drag" || a === "arrow") &&
+      ![toX, toY].every((n) => Number.isFinite(n) && n >= 0 && n <= 1000)
+    )
+      throw new InvalidPosition("Invalid position");
     if (
       ["box", "line", "copy_region"].includes(a) &&
       (![w, h].every((n) => Number.isFinite(n) && n > 0) ||
@@ -402,6 +592,14 @@ function validate(steps) {
         throw new InvalidPosition("Invalid region");
       throw Error("Invalid region");
     }
+    if (
+      a === "ring" &&
+      (w != null || h != null) &&
+      (![w, h].every((n) => Number.isFinite(n) && n > 0) ||
+        x + w > 1000 ||
+        y + h > 1000)
+    )
+      throw Error("Invalid region");
   }
   return steps;
 }

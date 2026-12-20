@@ -51,6 +51,8 @@ const verbs = {
   click: "Click “{name}”?",
   double_click: "Double-click “{name}”?",
   right_click: "Right-click “{name}”?",
+  hold: "Press and hold “{name}”?",
+  drag: "Drag “{name}”?",
 };
 function question(
   { step, item, kind, app, words = "", hand, browser },
@@ -58,7 +60,8 @@ function question(
   { voice = false, keys = "", platform = process.platform } = {},
 ) {
   const { action } = step;
-  const click = action.includes("click");
+  const click =
+    action.includes("click") || action === "hold" || action === "drag";
   const name = item && (item.number ? item.number + " · " : "") + item.name;
   const where = app?.name || "";
   let title;
@@ -138,6 +141,12 @@ function question(
       kind === "agree"
         ? tr("This can give access or accept terms.")
         : where && tr("In {app}.", { app: where });
+  } else if (action === "drag") {
+    title = tr("Drag here?");
+    details = effect();
+  } else if (action === "hold") {
+    title = tr("Press and hold here?");
+    details = effect();
   } else {
     title = tr("Click here?");
     details = effect();

@@ -12,7 +12,7 @@ const { createOpen } = require("./open");
 
 // Both need Electron (desktop capture and the image clipboard).
 const unsupported = ["copy_region", "record"];
-const marks = ["label", "box", "line"];
+const marks = ["label", "box", "line", "ring", "arrow", "clear_marks"];
 
 function toScreen(bounds, { x, y }) {
   return {
@@ -119,12 +119,13 @@ function createRunner({
       // window across the waits in send(), including the last cursor read.
       if (windows && (a === "press" || a === "type"))
         keyTarget = driver.active();
-      const pointerInput = a.includes("click") || a === "scroll";
+      const pointerInput =
+        a.includes("click") || a === "hold" || a === "drag" || a === "scroll";
       let observed;
       if (!marks.includes(a) && a !== "open") observed = await check();
       if (marks.includes(a)) {
-        const { action, x, y, w, h, text } = s;
-        onMark({ action, x, y, w, h, text });
+        const { action, x, y, toX, toY, w, h, text, color } = s;
+        onMark({ action, x, y, toX, toY, w, h, text, color });
         continue;
       }
       if (a === "open") {
@@ -154,7 +155,8 @@ function createRunner({
           last = next;
           if (frames > 1) await pause(12);
         }
-        if (a.includes("click")) await pause(15);
+        if (a.includes("click") || a === "hold" || a === "drag")
+          await pause(15);
         if (pointerInput) observed = await check();
       }
       // A wheel event always uses the real cursor. Correct a small landing
@@ -170,6 +172,29 @@ function createRunner({
           a === "right_click" ? "right" : "left",
           a === "double_click" ? 2 : 1,
         );
+      }
+      if (a === "hold") {
+        const current = await check();
+        if (exactClick) await align(last, current, { send, read });
+        await send("hold", last, {
+          ms: s.ms ?? 600,
+          delay: pause,
+          check,
+        });
+      }
+      if (a === "drag") {
+        const current = await check();
+        if (exactClick) await align(last, current, { send, read });
+        const dest = toScreen(bounds, { x: s.toX, y: s.toY });
+        await send("drag", last, dest, {
+          ms: s.ms ?? 120,
+          delay: pause,
+          check: async (pt) => {
+            last = pt;
+            await check();
+          },
+        });
+        last = dest;
       }
       if (a === "scroll") {
         await check();

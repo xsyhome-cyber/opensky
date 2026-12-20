@@ -125,8 +125,15 @@ class ChatCompletions {
           if (!turn.signal.aborted) this.done("Marked");
           return;
         }
+        if (this.direct && (await this.direct(text))) {
+          if (!turn.signal.aborted) this.done("Done");
+          return;
+        }
         if (turn.signal.aborted) return;
         audio = null;
+      } else if (text && this.direct && (await this.direct(text))) {
+        if (!turn.signal.aborted) this.done("Done");
+        return;
       }
       const dialogue =
         !audio && conversation(text, this.history, this.preferences);
@@ -168,19 +175,33 @@ class ChatCompletions {
           turn.signal,
           AbortSignal.timeout(90000),
         ]);
-        const res = await this.request(endpoint, {
-          method: "POST",
-          redirect: "error",
-          signal: requestSignal,
-          headers: {
-            ...(this.key ? { Authorization: "Bearer " + this.key } : {}),
-            "Content-Type": "application/json",
-            ...this.constructor.headers,
-          },
-          body: JSON.stringify(this.payload(messages, dialogue)),
-        }).catch((e) => {
-          throw Error(this.failure(e));
-        });
+        const sendRequest = () =>
+          this.request(endpoint, {
+            method: "POST",
+            redirect: "error",
+            signal: requestSignal,
+            headers: {
+              ...(this.key ? { Authorization: "Bearer " + this.key } : {}),
+              "Content-Type": "application/json",
+              ...this.constructor.headers,
+            },
+            body: JSON.stringify(this.payload(messages, dialogue)),
+          }).catch((e) => {
+            throw Error(this.failure(e));
+          });
+        let res = await sendRequest();
+        if (
+          !res.ok &&
+          i === 0 &&
+          [502, 503, 504].includes(res.status) &&
+          !turn.signal.aborted
+        ) {
+          await require("node:timers/promises")
+            .setTimeout(180, null, { signal: requestSignal })
+            .catch(() => {});
+          if (turn.signal.aborted) return;
+          res = await sendRequest();
+        }
         if (!res.ok)
           throw Error(
             {

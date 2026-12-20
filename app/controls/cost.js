@@ -201,7 +201,12 @@ function cost(step, { item, app, platform = process.platform } = {}) {
   const { action } = step;
   if (action === "record") found.push("record");
   if (declared.includes(step.effect)) found.push(step.effect);
-  if (action === "click" || action === "double_click") {
+  if (
+    action === "click" ||
+    action === "double_click" ||
+    action === "hold" ||
+    action === "drag"
+  ) {
     const kind = named(item?.name);
     if (kind) found.push(kind);
     // Nothing on this computer or in the request says what this click does.
@@ -221,7 +226,10 @@ function cost(step, { item, app, platform = process.platform } = {}) {
 function needsHand(step, kind, item) {
   return (
     ["pay", "delete", "run", "unknown"].includes(kind) ||
-    (step.action.includes("click") && !item)
+    ((step.action.includes("click") ||
+      step.action === "hold" ||
+      step.action === "drag") &&
+      !item)
   );
 }
 module.exports = { cost, effects, named, needsHand };

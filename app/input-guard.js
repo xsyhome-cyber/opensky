@@ -92,6 +92,15 @@ function windowsTyping(held) {
 // MOUSEINPUT records: one that places the pointer, then each press and release.
 // Windows counts positions across all displays in 65,536 steps. Rounding up
 // lands on the same pixel when Windows rounds down.
+function windowsMouse({ x, y }, [left, top, width, height], flag = 0) {
+  const step = (value, size) => Math.ceil((value * 65536) / size);
+  const event = Buffer.alloc(40);
+  event.writeInt32LE(step(x - left, width), 8);
+  event.writeInt32LE(step(y - top, height), 12);
+  event.writeUInt32LE(0xc001 | flag, 20);
+  return event;
+}
+
 function windowsClick({ x, y }, [left, top, width, height], flag, count) {
   const step = (value, size) => Math.ceil((value * 65536) / size);
   const flags = [0xc001]; // Move, absolute, all displays.
@@ -105,6 +114,46 @@ function windowsClick({ x, y }, [left, top, width, height], flag, count) {
     events.writeUInt32LE(value, i * 40 + 20);
   });
   return events;
+}
+
+// Smooth intermediate pixel points from `from` (exclusive) to `to` (inclusive).
+// Ease-in-out timing helps HTML5 drag-and-drop, sliders and window headers
+// recognize drag activation near the start and land cleanly on the target.
+function dragPath(from, to, { minSteps = 10, maxSteps = 36 } = {}) {
+  const span = distance(from, to);
+  if (!span) return [{ x: to.x, y: to.y }];
+  const count = Math.max(minSteps, Math.min(maxSteps, Math.ceil(span / 18)));
+  const points = [];
+  for (let i = 1; i <= count; i++) {
+    const t = i / count;
+    const eased = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+    const point =
+      i === count
+        ? { x: to.x, y: to.y }
+        : {
+            x: Math.round(from.x + (to.x - from.x) * eased),
+            y: Math.round(from.y + (to.y - from.y) * eased),
+          };
+    const prev = points.at(-1);
+    if (!prev || prev.x !== point.x || prev.y !== point.y || i === count)
+      points.push(point);
+  }
+  return points;
+}
+
+async function waitSlices(
+  totalMs,
+  check,
+  delay = require("node:timers/promises").setTimeout,
+  sliceMs = 25,
+) {
+  let remaining = Math.max(0, Math.round(totalMs));
+  while (remaining > 0) {
+    const chunk = Math.min(sliceMs, remaining);
+    await delay(chunk);
+    remaining -= chunk;
+    if (check) await check();
+  }
 }
 
 // Counts how often a mouse button went down, whoever asks about it. Windows says
@@ -276,7 +325,10 @@ module.exports = {
   windowsKeys,
   windowsKeyboard,
   windowsTyping,
+  windowsMouse,
   windowsClick,
+  dragPath,
+  waitSlices,
   countPresses,
   countStrokes,
   foreground,

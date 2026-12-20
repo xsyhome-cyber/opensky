@@ -16,10 +16,24 @@ const apps = {
   },
   word: { label: "Word", paths: office("WINWORD.EXE") },
   excel: { label: "Excel", paths: office("EXCEL.EXE") },
+  powerpoint: { label: "PowerPoint", paths: office("POWERPNT.EXE") },
   vscode: {
     label: "VS Code",
     paths: ["Microsoft VS Code/Code.exe"],
     user: "Programs/Microsoft VS Code/Code.exe",
+  },
+  wechat: {
+    label: "WeChat",
+    paths: ["Tencent/WeChat/WeChat.exe", "Tencent/Weixin/Weixin.exe"],
+  },
+  feishu: {
+    label: "Feishu",
+    paths: ["Feishu/Feishu.exe"],
+    user: "Feishu/Feishu.exe",
+  },
+  dingtalk: {
+    label: "DingTalk",
+    paths: ["DingDing/DingtalkLauncher.exe"],
   },
   whatsapp: {
     label: "WhatsApp",

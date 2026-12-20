@@ -1,0 +1,59 @@
+name: Build Windows x64 Installer & Portable ZIP
+on:
+  push:
+    branches: [main, skydive-plus]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-x64:
+    name: Windows x64 · Setup.exe & Portable ZIP
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Check package sources and install hooks before installation
+        run: node scripts/check-lockfile.js
+      - run: npm ci --ignore-scripts
+      - name: Run formatting and unit tests
+        run: npm run check
+      - name: Build bundled Whisper & Llama servers and package Windows x64 artifacts
+        run: npm run dist:win
+      - name: Verify packaged Whisper & Llama servers and record SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run test:whisper -- dist/win-unpacked/resources/whisper
+          npm run test:llama -- dist/win-unpacked/resources/llama
+          version=$(node -p 'require("./package.json").version')
+          cd dist
+          test -f "Opensky-${version}-win-x64-Setup.exe"
+          test -f "Opensky-${version}-win-x64.zip"
+          sha256sum "Opensky-${version}-win-x64-Setup.exe" "Opensky-${version}-win-x64.zip" | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Opensky-windows-x64
+          retention-days: 30
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            dist/Opensky-*-win-x64-Setup.exe
+            dist/Opensky-*-win-x64.zip
+            dist/SHA256SUMS.txt

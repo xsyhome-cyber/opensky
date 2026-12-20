@@ -63,6 +63,32 @@ class Pointer {
       );
     }
   }
+  async borrowDrag(from, to, check, act) {
+    await this.free(check);
+    const home = this.cursor();
+    const placeFrom = this.toScreen(from);
+    const placeTo = this.toScreen(to);
+    const ready = async () => {
+      await check();
+      if (this.driver.pressing?.()) throw Error("Paused · You took control");
+    };
+    await this.driver.move(placeFrom);
+    try {
+      this.driver.pinBox?.(placeFrom, placeTo);
+      await this.delay(15);
+      await ready();
+      const now = this.cursor();
+      if (now.x !== from.x || now.y !== from.y) {
+        await this.driver.move(placeFrom);
+        await ready();
+      }
+      await act(placeFrom, placeTo);
+      await this.delay(30);
+    } finally {
+      this.driver.unpin?.();
+      await this.driver.move(this.toScreen(home));
+    }
+  }
 }
 
 // Opensky checks that nothing changed at a target before it clicks, and its own

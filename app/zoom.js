@@ -85,14 +85,22 @@ function inside(value, start, size, length) {
   );
 }
 function translate(step, crop, bounds) {
-  if (step.action === "wait") return step;
+  if (step.action === "wait" || step.action === "clear_marks") return step;
   const { x, y, w, h } = crop;
   const mark = ["box", "line"].includes(step.action);
   if (
     !mark &&
-    !["move", "click", "double_click", "right_click", "label"].includes(
-      step.action,
-    )
+    ![
+      "move",
+      "click",
+      "double_click",
+      "right_click",
+      "hold",
+      "drag",
+      "label",
+      "ring",
+      "arrow",
+    ].includes(step.action)
   )
     throw Error("Unsupported action");
   if (![step.x, step.y].every(Number.isFinite)) throw Error("Invalid position");
@@ -101,7 +109,18 @@ function translate(step, crop, bounds) {
     x: x + (step.x * w) / 1000,
     y: y + (step.y * h) / 1000,
   };
-  if (mark) {
+  if (step.action === "drag" || step.action === "arrow") {
+    if (![step.toX, step.toY].every(Number.isFinite))
+      throw Error("Invalid position");
+    point.toX = x + (step.toX * w) / 1000;
+    point.toY = y + (step.toY * h) / 1000;
+    if (
+      !inside(point.toX, x, w, bounds?.width) ||
+      !inside(point.toY, y, h, bounds?.height)
+    )
+      throw Error("Invalid position");
+  }
+  if (mark || (step.action === "ring" && step.w != null && step.h != null)) {
     point.w = Math.min((step.w * w) / 1000, 1000 - point.x);
     point.h = Math.min((step.h * h) / 1000, 1000 - point.y);
   } else if (

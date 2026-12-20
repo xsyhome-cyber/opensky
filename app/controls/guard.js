@@ -33,23 +33,31 @@ function expectedState(step, control) {
     return !control.state;
   return null;
 }
+const pointAction = (action) =>
+  action.includes("click") || action === "hold" || action === "drag";
 function needsReview(step) {
   // A control's name comes from the active app and cannot establish intent.
-  if (step.action.includes("click")) return true;
+  if (pointAction(step.action)) return true;
   if (step.action === "press") return !safeKey.test(step.text);
   return ["record", "copy_region", "type"].includes(step.action);
 }
 const mutates = (s) =>
-  s.action.includes("click") ||
+  pointAction(s.action) ||
   ["type", "press", "scroll", "open"].includes(s.action);
-function signature({ action, x, y, dy, text }, item) {
-  if (action.includes("click")) {
+function signature({ action, x, y, toX, toY, ms, dy, text }, item) {
+  if (action === "drag") return { action, x, y, toX, toY };
+  if (pointAction(action)) {
     if (!item) {
       return Number.isFinite(x) && Number.isFinite(y)
         ? { action, x, y }
         : JSON.stringify([action]);
     }
-    return JSON.stringify([action, item.target.window, item.target.control.id]);
+    return JSON.stringify([
+      action,
+      item.target.window,
+      item.target.control.id,
+      ...(action === "hold" ? [ms ?? 600] : []),
+    ]);
   }
   if (action === "scroll") return JSON.stringify([action, dy]);
   return JSON.stringify([action, text]);
@@ -57,6 +65,14 @@ function signature({ action, x, y, dy, text }, item) {
 function repeats(attempt, retry) {
   if (!retry || typeof retry !== "object" || typeof attempt !== "object")
     return attempt === retry;
+  if (attempt.action === "drag" && retry.action === "drag") {
+    return (
+      Math.abs(attempt.x - retry.x) < 5 &&
+      Math.abs(attempt.y - retry.y) < 5 &&
+      Math.abs(attempt.toX - retry.toX) < 5 &&
+      Math.abs(attempt.toY - retry.toY) < 5
+    );
+  }
   return (
     attempt.action === retry.action &&
     Math.abs(attempt.x - retry.x) < 5 &&
@@ -422,6 +438,67 @@ class Guard {
     );
     return true;
   }
+  async direct(text, language, act) {
+    const { directTarget, findControl } = require("./map");
+    const target = directTarget(text, language);
+    if (!target || typeof act !== "function") return false;
+    const { signal } = this;
+    const items = await this.map({ named: true });
+    if (signal.aborted || !items.length) return false;
+    if (target.action === "drag") {
+      const fromItem = findControl(items, target.from);
+      const toItem = findControl(items, target.to);
+      if (
+        !fromItem ||
+        !toItem ||
+        fromItem === toItem ||
+        hit(items, fromItem.x, fromItem.y) !== fromItem ||
+        hit(items, toItem.x, toItem.y) !== toItem
+      )
+        return false;
+      if (
+        (await this.access.run("matches", fromItem.target)) !== true ||
+        signal.aborted ||
+        (await this.access.run("matches", toItem.target)) !== true ||
+        signal.aborted
+      )
+        return false;
+      await this.select(fromItem);
+      signal.throwIfAborted();
+      await act([
+        {
+          action: "drag",
+          x: fromItem.x,
+          y: fromItem.y,
+          toX: toItem.x,
+          toY: toItem.y,
+          effect: "none",
+        },
+      ]);
+      return true;
+    }
+    const item = findControl(items, target);
+    if (
+      !item ||
+      hit(items, item.x, item.y) !== item ||
+      signal.aborted ||
+      (await this.access.run("matches", item.target)) !== true ||
+      signal.aborted
+    )
+      return false;
+    await this.select(item);
+    signal.throwIfAborted();
+    await act([
+      {
+        action: target.action,
+        x: item.x,
+        y: item.y,
+        ...(target.action === "hold" ? { ms: 600 } : {}),
+        effect: "none",
+      },
+    ]);
+    return true;
+  }
   // Start a read only for a command, never for idle live video. Without
   // permission to share labels, model inference starts without waiting for it.
   async observe(frame, share = false, { named = false } = {}) {
@@ -478,7 +555,7 @@ class Guard {
       // used to choose a subsequent point. Reject the entire plan up front.
       let changed = false;
       for (const step of steps) {
-        if (changed && step.action.includes("click"))
+        if (changed && pointAction(step.action))
           throw Error("Paused · Waiting for a new screen.");
         changed ||= mutates(step);
       }
@@ -507,7 +584,7 @@ class Guard {
     // where the keys would go now.
     if (this.strayed && keys(step))
       throw Error("Paused · Waiting for a new screen.");
-    const click = step.action.includes("click");
+    const click = pointAction(step.action);
     let item =
       click && step.x != null && observation
         ? hit(await (observation.map ??= this.map()), step.x, step.y)
@@ -835,7 +912,7 @@ class Guard {
       return frame;
     };
     const local =
-      step.action.includes("click") &&
+      pointAction(step.action) &&
       Number.isFinite(step.x) &&
       Number.isFinite(step.y);
     const unchanged = (frame) =>
@@ -862,7 +939,7 @@ class Guard {
       : step.action !== "scroll";
     // With nothing left to do, the AI looks next.
     const looking =
-      !more && (step.action === "press" || step.action.includes("click"));
+      !more && (step.action === "press" || pointAction(step.action));
     // A selected tab can sit still above the previous document for several
     // frames. Use the full bounded wait before sharing the new document.
     const switchingTab =
@@ -956,7 +1033,7 @@ class Guard {
     // So would they after the person clicked something meanwhile.
     // Keys can also come in another call that the AI made without looking. Only
     // a click says again where they go.
-    const again = this.strayed && !step.action.includes("click");
+    const again = this.strayed && !pointAction(step.action);
     const did = (what) =>
       hand?.[what] != null && this[what]() - hand[what] > (hand.own[what] ?? 0);
     this.strayed = again || did("clicks") || did("strokes");

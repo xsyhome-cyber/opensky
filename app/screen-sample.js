@@ -52,5 +52,39 @@ function detailSample(canvas, video, box) {
     sample.close();
   }
 }
+
+// Fast 16x9 luminance fingerprint for skipping clock/compression jitter frames.
+function sampleFingerprint(rgba, width, height, cols = 16, rows = 9) {
+  if (!rgba || width < cols || height < rows) return null;
+  const out = new Uint8Array(cols * rows);
+  for (let r = 0; r < rows; r++) {
+    const y = Math.floor(((r + 0.5) * height) / rows);
+    for (let c = 0; c < cols; c++) {
+      const x = Math.floor(((c + 0.5) * width) / cols);
+      const idx = (y * width + x) * 4;
+      out[r * cols + c] =
+        (rgba[idx] * 77 + rgba[idx + 1] * 150 + rgba[idx + 2] * 29) >> 8;
+    }
+  }
+  return out;
+}
+
+function framesNearlyIdentical(a, b, tolerance = 3) {
+  if (!a || !b || a.length !== b.length) return false;
+  let maxDiff = 0;
+  for (let i = 0; i < a.length; i++) {
+    const diff = Math.abs(a[i] - b[i]);
+    if (diff > tolerance) return false;
+    if (diff > maxDiff) maxDiff = diff;
+  }
+  return maxDiff <= tolerance;
+}
+
 if (typeof module !== "undefined")
-  module.exports = { detailRect, drawScreen, detailSample };
+  module.exports = {
+    detailRect,
+    drawScreen,
+    detailSample,
+    sampleFingerprint,
+    framesNearlyIdentical,
+  };
