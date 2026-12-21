@@ -31,7 +31,13 @@ function region(frame, step, marker, area) {
       height: Math.min(height, bottom) - top,
     });
   }
-  if (!step.action.includes("click")) return image;
+  const pointPatch =
+    (step.action.includes("click") ||
+      step.action === "hold" ||
+      step.action === "drag") &&
+    Number.isFinite(step.x) &&
+    Number.isFinite(step.y);
+  if (!pointPatch) return image;
   const w = Math.min(clickPatch.width, width),
     h = Math.min(clickPatch.height, height);
   const x = Math.min(
@@ -88,7 +94,13 @@ const wait = 24000;
 const settle = 400;
 
 function pictureOf(step, frame, item) {
-  if (step.action.includes("click")) {
+  if (
+    (step.action.includes("click") ||
+      step.action === "hold" ||
+      step.action === "drag") &&
+    Number.isFinite(step.x) &&
+    Number.isFinite(step.y)
+  ) {
     const marker = {};
     const picture = region(frame, step, marker).toDataURL();
     // Ring the whole control when its size is known.

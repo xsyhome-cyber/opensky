@@ -439,11 +439,16 @@ const maxSteps = 8;
 const tool = {
   type: "function",
   name: "desktop",
-  description: `Perform 1–${maxSteps} ordered actions per call, including waits. All positions and dimensions use 0 to 1000 on each axis. Batch predictable sequences into one call (for example: click a text field, type text and press enter, with at most one click/drag/hold before inspecting the updated screen). Use drag with x, y, toX, toY (and optional ms hold before moving) to press-and-drag sliders, text selections, cards, files or windows. Use hold with x, y (and optional ms, 100–10000) to long-press. Use ring (x,y), arrow (x,y,toX,toY), box (x,y,w,h), line or label (with optional text and color) for visual on-screen guidance, and clear_marks to remove marks. For copy_region give x, y, w and h of the requested image. To copy text, use the app's Copy command. Inspect the new screen before the next batch.`,
+  description: `Perform 1–${maxSteps} ordered actions per call, including waits. All positions and dimensions use 0 to 1000 on each axis. Batch predictable sequences into one call (for example: click a text field, type text and press enter, with at most one click/drag/hold before inspecting the updated screen). Use drag with x, y, toX, toY (and optional ms hold before moving) to press-and-drag sliders, text selections, tiles, cards, files or windows. Use hold with x, y (and optional ms, 100–10000) to long-press. Use wait (with optional ms 100–10000, and settle:true to wait until animations, falling cascades or typewriter text stabilize). Include an optional concise note to keep working memory across continuous observation rounds. Use ring (x,y), arrow (x,y,toX,toY), box (x,y,w,h), line or label (with optional text and color) for visual on-screen guidance, and clear_marks to remove marks. For copy_region give x, y, w and h of the requested image. To copy text, use the app's Copy command. Inspect the new screen before the next batch.`,
   parameters: {
     type: "object",
     required: ["steps"],
     properties: {
+      note: {
+        type: "string",
+        description:
+          "Optional concise working-memory note (<260 chars) for continuous observation, games or puzzles: track clues, failed moves, objectives or story context.",
+      },
       steps: {
         type: "array",
         minItems: 1,
@@ -464,7 +469,12 @@ const tool = {
               minimum: 0,
               maximum: 10000,
               description:
-                "Hold duration in ms: 100–10000 for hold (default 600), or 0–5000 pre-drag long-press for drag (default 120).",
+                "Duration in ms: 100–10000 for hold (default 600) or wait (default 400, or max wait 2200 when settle is true), or 0–5000 pre-drag long-press for drag (default 120).",
+            },
+            settle: {
+              type: "boolean",
+              description:
+                "For wait: when true, wait in short slices up to ms (default 2200) until animations, cascades or typewriter text stop changing.",
             },
             color: {
               type: "string",
@@ -554,6 +564,14 @@ function validate(steps) {
       (!Number.isInteger(ms) || ms < 100 || ms > 10000)
     )
       throw Error("Hold 100–10000 ms");
+    if (
+      a === "wait" &&
+      ms != null &&
+      (!Number.isInteger(ms) || ms < 100 || ms > 10000)
+    )
+      throw Error("Wait 100–10000 ms");
+    if (s.settle != null && typeof s.settle !== "boolean")
+      throw Error("Invalid settle flag");
     if (
       a === "drag" &&
       ms != null &&

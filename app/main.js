@@ -118,6 +118,8 @@ const { Numbers, numberCommand } = require("./controls/numbers");
 const { platformAccess } = require("./controls/platform");
 const { clickPatch, pointTarget, directTarget } = require("./controls/map");
 const { togglePreviewCommand, previewMarks } = require("./preview-plan");
+const { toggleGameModeCommand } = require("./game-mode");
+const { sampleFingerprint, isFrameCalm } = require("./screen-sample");
 const { closeLabelWorker } = require("./pointing");
 const { isWorkflow, managesWorkflows, workflow } = require("./workflows");
 const {
@@ -137,6 +139,7 @@ const {
   foreground,
   typeWindowsText,
   macText,
+  waitSlices,
 } = require("./input-guard");
 const { language, translate } = require("./i18n");
 let locale = "en";
@@ -2026,7 +2029,36 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
       continue;
     }
     if (a === "wait") {
-      await delay(400);
+      if (s.settle && !localOnly) {
+        const maxMs = s.ms ?? 2200;
+        const start = performance.now();
+        const initial = Math.min(420, maxMs);
+        await waitSlices(initial, delay, () => check());
+        let prevFp = null;
+        let calmStreak = 0;
+        while (performance.now() - start < maxMs) {
+          const shot = await media("frame");
+          await check();
+          const img = nativeImage.createFromDataURL(shot);
+          const { width, height } = img.getSize();
+          const fp = sampleFingerprint(img.toBitmap(), width, height, 32, 18);
+          if (prevFp && fp && isFrameCalm(prevFp, fp)) {
+            if (++calmStreak >= 2) break;
+          } else {
+            calmStreak = 0;
+          }
+          prevFp = fp;
+          const left = maxMs - (performance.now() - start);
+          if (left <= 0) break;
+          await waitSlices(Math.min(180, left), delay, () => check());
+        }
+      } else if (s.ms != null) {
+        await waitSlices(s.ms, delay, async () => {
+          if (!localOnly) await check();
+        });
+      } else {
+        await delay(400);
+      }
       continue;
     }
     if (mac && !systemPreferences.isTrustedAccessibilityClient(false))
@@ -2303,6 +2335,11 @@ function connect() {
         patchMatches,
       }),
     zoom: (box, _frame, bound) => bound.zoom(box),
+    gridFrame: () => (compositor ? null : media("grid")),
+    gameMode: () => config.gameMode || null,
+    setContinuous: (active) => {
+      guard.continuousMode = Boolean(active);
+    },
     point: (text) => guard.point(text, config.language),
     direct: (text) =>
       !compositor && guard.direct(text, config.language, (steps) => act(steps)),
@@ -2792,6 +2829,22 @@ async function run(input, command) {
       "done",
       tr(previewToggle ? "Preview mode on" : "Preview mode off"),
     );
+  }
+  const gameToggle =
+    command === undefined
+      ? toggleGameModeCommand(input, config.language)
+      : null;
+  if (gameToggle !== null) {
+    config.gameMode = gameToggle === "off" ? null : gameToggle;
+    guard.continuousMode = Boolean(config.gameMode);
+    const label = {
+      off: tr("Game mode off"),
+      continuous: tr("Continuous observation mode on"),
+      match3: tr("Match-3 game mode on"),
+      puzzle: tr("Puzzle game mode on"),
+      story: tr("Story game mode on"),
+    }[gameToggle];
+    return end("done", label);
   }
   acted = false;
   if (command === undefined) numbers.clear();

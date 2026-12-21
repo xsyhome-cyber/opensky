@@ -189,7 +189,7 @@ class Guard {
     const mode = this.reviewMode();
     if (mode === "never") return false;
     // Ask when a mistake would pay, send, delete, move or record something.
-    if (mode === "matters") return !!kind;
+    if (mode === "matters" || this.continuousMode) return !!kind;
     return true;
   }
   reset(keepAccess = false, options) {
@@ -200,6 +200,7 @@ class Guard {
     if (!keepAccess) this.access.close(options);
     this.observation = this.retry = this.cached = this.attempt = null;
     this.retryPoint = null;
+    this.repeatStreak = 0;
     this.hovered = this.aimed = this.newest = null;
     this.sights = new Map();
     this.unverified = false;
@@ -599,15 +600,23 @@ class Guard {
     } else if (item?.target.at) stale();
     if (mutates(step)) {
       this.attempt = signature(step, item);
-      // A redraw can also replace the control at the same point.
-      if (
-        this.retryPoint &&
-        (repeats(this.attempt, this.retry) ||
-          repeats(signature(step), this.retryPoint))
-      )
-        stale();
-      if (repeats(this.attempt, this.retry))
-        throw Error("Paused · That action had no visible effect.");
+      if (!this.continuousMode) {
+        // A redraw can also replace the control at the same point.
+        if (
+          this.retryPoint &&
+          (repeats(this.attempt, this.retry) ||
+            repeats(signature(step), this.retryPoint))
+        )
+          stale();
+        if (repeats(this.attempt, this.retry))
+          throw Error("Paused · That action had no visible effect.");
+      } else if (repeats(this.attempt, this.retry)) {
+        this.repeatStreak = (this.repeatStreak || 0) + 1;
+        if (this.repeatStreak >= 3)
+          throw Error("Paused · That action had no visible effect.");
+      } else {
+        this.repeatStreak = 0;
+      }
     }
     const review = needsReview(step, item);
     if (step.action === "move" && step.x != null && observation) {
@@ -701,7 +710,11 @@ class Guard {
         if (area === false) stale();
         this.aimed = at;
       }
-      if (this.patchMatches(frame, now, step, area)) break;
+      if (
+        this.patchMatches(frame, now, step, area) ||
+        (this.continuousMode && !allowed)
+      )
+        break;
       if (!--looks) {
         await this.waitForPaint(before, step);
         break;
@@ -841,7 +854,7 @@ class Guard {
     } else if (target && same !== true) stale();
     const now = await this.read();
     signal.throwIfAborted();
-    if (!this.patchMatches(frame, now, step)) {
+    if (!this.patchMatches(frame, now, step) && !this.continuousMode) {
       if (same !== true) stale();
       await this.waitForPaint(before, step);
     }
@@ -916,7 +929,11 @@ class Guard {
       Number.isFinite(step.x) &&
       Number.isFinite(step.y);
     const unchanged = (frame) =>
-      frame === earlier || (local && this.patchMatches(earlier, frame, step));
+      frame === earlier ||
+      (local &&
+        this.patchMatches(earlier, frame, step) &&
+        (!this.continuousMode ||
+          this.patchMatches(earlier, frame, { action: "wait" })));
     let frame = await next();
     let same = unchanged(frame);
     if (same) {

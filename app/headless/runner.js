@@ -137,7 +137,7 @@ function createRunner({
         continue;
       }
       if (a === "wait") {
-        await pause(400);
+        await pause(s.ms ?? 400);
         continue;
       }
       if (s.x != null && (a === "move" || pointerInput)) {

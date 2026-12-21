@@ -22,7 +22,10 @@ const zoomSteps = {
 const withZoom = {
   ...tool,
   description: tool.description + zoomInstructions,
-  parameters: { ...tool.parameters, properties: { steps: zoomSteps } },
+  parameters: {
+    ...tool.parameters,
+    properties: { ...tool.parameters.properties, steps: zoomSteps },
+  },
 };
 const desktopTool = (client) =>
   typeof client.zoom === "function" ? withZoom : tool;
@@ -187,13 +190,14 @@ class View {
   }
 
   resolve(batch) {
+    const maxZooms = this.#client?.maxZooms ?? 3;
     if (Array.isArray(batch) && batch.some((s) => s?.action === "zoom")) {
       const step = batch[0];
       if (
         batch.length !== 1 ||
         this.region ||
         !this.#source ||
-        this.count >= 3 ||
+        this.count >= maxZooms ||
         step.effect !== "none" ||
         Object.keys(step).some(
           (k) => !["action", "x", "y", "w", "h", "effect"].includes(k),
@@ -207,9 +211,16 @@ class View {
     }
     const checked = validateModel(batch);
     if (!this.region) return { steps: checked };
-    if (checked.length !== 1) throw Error("Unsupported action");
+    const allowTrailingWait =
+      checked.length === 2 &&
+      checked[0].action !== "wait" &&
+      checked[1].action === "wait";
+    if (checked.length !== 1 && !allowTrailingWait)
+      throw Error("Unsupported action");
     return {
-      steps: validate([translate(checked[0], this.region, this.#bounds)]),
+      steps: validate(
+        checked.map((s) => translate(s, this.region, this.#bounds)),
+      ),
     };
   }
 
