@@ -116,7 +116,10 @@ const {
 } = require("./controls/front");
 const { Numbers, numberCommand } = require("./controls/numbers");
 const { platformAccess } = require("./controls/platform");
-const { clickPatch, pointTarget } = require("./controls/map");
+const { clickPatch, pointTarget, directTarget } = require("./controls/map");
+const { togglePreviewCommand, previewMarks } = require("./preview-plan");
+const { toggleGameModeCommand } = require("./game-mode");
+const { sampleFingerprint, isFrameCalm } = require("./screen-sample");
 const { closeLabelWorker } = require("./pointing");
 const { isWorkflow, managesWorkflows, workflow } = require("./workflows");
 const {
@@ -136,6 +139,7 @@ const {
   foreground,
   typeWindowsText,
   macText,
+  waitSlices,
 } = require("./input-guard");
 const { language, translate } = require("./i18n");
 let locale = "en";
@@ -1592,6 +1596,8 @@ function doing({ action, text }) {
       click: "Clicking",
       double_click: "Clicking",
       right_click: "Clicking",
+      hold: "Pressing and holding",
+      drag: "Dragging",
       type: "Typing",
       press: "Pressing keys",
       scroll: "Scrolling",
@@ -1631,9 +1637,26 @@ function countInput() {
   }, 10);
   counting.unref?.();
 }
+const overlayMarkActions = [
+  "label",
+  "line",
+  "box",
+  "ring",
+  "arrow",
+  "clear_marks",
+];
 async function act(steps, localOnly = false, checkCapture) {
   validate(steps);
-  if (!steps.every((s) => ["label", "line", "box", "wait"].includes(s.action)))
+  if (
+    config.simulateActions &&
+    !localOnly &&
+    !steps.every((s) => [...overlayMarkActions, "wait"].includes(s.action))
+  ) {
+    for (const m of previewMarks([{ action: "clear_marks" }, ...steps]))
+      mark(m);
+    return tr("Previewed · No input sent");
+  }
+  if (!steps.every((s) => [...overlayMarkActions, "wait"].includes(s.action)))
     acted = true;
   return runBatch(steps, localOnly, undefined, checkCapture);
 }
@@ -1689,7 +1712,11 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
     (!!resolveStep ||
       steps.some(
         ({ action }) =>
-          action.includes("click") || action === "move" || action === "scroll",
+          action.includes("click") ||
+          action === "hold" ||
+          action === "drag" ||
+          action === "move" ||
+          action === "scroll",
       ));
   const inputDisplay = usePixels && shared();
   const bounds = compositor
@@ -1769,7 +1796,8 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
     }
     const a = s.action;
     if (token !== epoch) throw Error("Cancelled");
-    const pointerInput = a.includes("click") || a === "scroll";
+    const pointLike = a.includes("click") || a === "hold" || a === "drag";
+    const pointerInput = pointLike || a === "scroll";
     physical = pointerInput || ["press", "type", "move", "open"].includes(a);
     if (voice && ownPointer && driver.typing()) guard.concurrent = true;
     if (split && physical) {
@@ -1792,14 +1820,14 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
     }
     if (
       (driver.hypr && a === "open") ||
-      !["label", "line", "box", "open", "record"].includes(a)
+      ![...overlayMarkActions, "open", "record"].includes(a)
     )
       await check();
     status(doing(s));
     // Approval may move the pointer. Preserve the original destination for
     // model clicks that omitted a position. Explicit built-in commands keep
     // their existing behavior, including the local scroll shortcut.
-    if (!localOnly && a.includes("click") && s.x == null) {
+    if (!localOnly && (a.includes("click") || a === "hold") && s.x == null) {
       const x = ((last.x - bounds.x) * 1000) / bounds.width,
         y = ((last.y - bounds.y) * 1000) / bounds.height;
       if (!(x >= 0 && y >= 0 && x < 1000 && y < 1000))
@@ -1816,7 +1844,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
     // X11 window. A click, launch or key can intentionally change focus.
     if (typedIn && target && target !== typedIn)
       throw Error("Paused · The target changed. Ask again.");
-    if (a.includes("click") || a === "open" || a === "press") typedIn = null;
+    if (pointLike || a === "open" || a === "press") typedIn = null;
     // A wait or a workflow lookup can separate the launch from the first
     // input. Check the app again once that input has its own target.
     if (physical && atApp) {
@@ -1850,6 +1878,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
     // It arrives while the target is checked, and before any question.
     const p =
       s.x != null && (a === "move" || pointerInput) && gridPoint(bounds, s);
+    const dest = a === "drag" && gridPoint(bounds, { x: s.toX, y: s.toY });
     const shown = ownPointer && p ? showPointer(s, p, bounds) : null;
     const before = localOnly
       ? {}
@@ -1875,14 +1904,72 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
           .some(({ action }) => action === "type" || action === "press"),
       };
     };
+    const ensureGameWindowFocus = async (place) => {
+      if (guard.continuousMode && windows && driver.focusAt?.(place)) {
+        await delay(45);
+      }
+    };
     const clicking = async (place) => {
       checkCapture?.();
+      await ensureGameWindowFocus(place);
       const double = a === "double_click" ? 2 : 1;
       // Windows tells that a button went down, not how often.
       starts({ clicks: mac ? double : 1 });
       await driver.click(place, a === "right_click" ? "right" : "left", double);
       // Look once, so the next press counts by itself.
       driver.clicks?.();
+    };
+    const checkActiveInput = () => {
+      checkCapture?.();
+      checkDisplay();
+      if (token !== epoch) throw Error("Cancelled");
+      if (bar.isFocused() || (driver.typing() && !guard.concurrent))
+        throw Error("Paused · You took control");
+    };
+    const holding = async (place) => {
+      checkActiveInput();
+      await ensureGameWindowFocus(place);
+      starts({ clicks: 1 });
+      try {
+        await driver.hold(place, {
+          ms: s.ms ?? 600,
+          delay,
+          check: async () => checkActiveInput(),
+        });
+      } finally {
+        driver.clicks?.();
+      }
+    };
+    const dragging = async (fromPlace, toPlace) => {
+      checkActiveInput();
+      await ensureGameWindowFocus(fromPlace);
+      starts({ clicks: 1 });
+      if (ownPointer) {
+        sendMark({
+          action: "arrow",
+          x: s.x,
+          y: s.y,
+          toX: s.toX,
+          toY: s.toY,
+          color: "ice",
+          dashed: true,
+        });
+        sendMark(
+          { action: "pointer", x: s.toX, y: s.toY, slow: true },
+          windows && dest,
+          bounds,
+        );
+      }
+      try {
+        await driver.drag(fromPlace, toPlace, {
+          ms: s.ms ?? 120,
+          delay,
+          check: async () => checkActiveInput(),
+        });
+      } finally {
+        driver.clicks?.();
+        if (ownPointer) sendMark({ action: "clear_marks" });
+      }
     };
     starts({ strokes: mac && a === "press" ? 1 : 0 });
     const stays = !localOnly && target ? guard.stays() : null;
@@ -1907,8 +1994,13 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
       if (guard.unverified) break;
       continue;
     }
-    if (["label", "box", "line"].includes(a)) {
-      mark(s);
+    if (overlayMarkActions.includes(a)) {
+      if (a === "clear_marks") {
+        clearOverlay();
+        result = localOnly ? tr("Marks cleared") : "Marks cleared";
+      } else {
+        mark(s);
+      }
       continue;
     }
     if (a === "copy_region") {
@@ -1962,7 +2054,40 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
       continue;
     }
     if (a === "wait") {
-      await delay(400);
+      if (s.settle && !localOnly) {
+        const maxMs = s.ms ?? 2200;
+        const start = performance.now();
+        const initial = Math.min(420, maxMs);
+        await waitSlices(initial, () => check(), delay);
+        let prevFp = null;
+        let calmStreak = 0;
+        while (performance.now() - start < maxMs) {
+          const shot = await media("frame");
+          await check();
+          const img = nativeImage.createFromDataURL(shot);
+          const { width, height } = img.getSize();
+          const fp = sampleFingerprint(img.toBitmap(), width, height, 32, 18);
+          if (prevFp && fp && isFrameCalm(prevFp, fp)) {
+            if (++calmStreak >= 2) break;
+          } else {
+            calmStreak = 0;
+          }
+          prevFp = fp;
+          const left = maxMs - (performance.now() - start);
+          if (left <= 0) break;
+          await waitSlices(Math.min(180, left), () => check(), delay);
+        }
+      } else if (s.ms != null) {
+        await waitSlices(
+          s.ms,
+          async () => {
+            if (!localOnly) await check();
+          },
+          delay,
+        );
+      } else {
+        await delay(400);
+      }
       continue;
     }
     if (mac && !systemPreferences.isTrustedAccessibilityClient(false))
@@ -1970,7 +2095,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
     if (ownPointer && (a === "move" || pointerInput)) {
       // Without a place, it means where the person is pointing.
       const at = p || (await check());
-      if (p) last = p;
+      if (p) last = a === "drag" && dest ? dest : p;
       await shown;
       await check();
       if (
@@ -1978,27 +2103,39 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
         visibility.park(windows ? screen.screenToDipPoint(at) : at)
       )
         await delay(35);
-      if (a.includes("click") && !localOnly) await guard.recheck(before, s);
-      const send = (place) => {
-        checkCapture?.();
-        checkDisplay();
-        if (a === "scroll") return driver.scroll(s.dy);
+      if (pointLike && !localOnly) await guard.recheck(before, s);
+      if (a === "drag" && p && dest) {
         tapPointer();
-        return clicking(place);
-      };
-      if (p && pointerInput) {
-        await pointer.borrow(at, before.verify ?? check, send);
+        await pointer.borrowDrag(
+          at,
+          dest,
+          before.verify ?? check,
+          (fromPlace, toPlace) => dragging(fromPlace, toPlace),
+        );
         arrived = true;
       } else {
-        await pointer.free(check);
-        // Hovering only works while the real pointer stays there.
-        if (pointerInput) await send(pointer.toScreen(at));
-        else await driver.move(pointer.toScreen(at));
+        const send = (place) => {
+          checkCapture?.();
+          checkDisplay();
+          if (a === "scroll") return driver.scroll(s.dy);
+          tapPointer();
+          if (a === "hold") return holding(place);
+          return clicking(place);
+        };
+        if (p && pointerInput) {
+          await pointer.borrow(at, before.verify ?? check, send);
+          arrived = true;
+        } else {
+          await pointer.free(check);
+          // Hovering only works while the real pointer stays there.
+          if (pointerInput) await send(pointer.toScreen(at));
+          else await driver.move(pointer.toScreen(at));
+        }
       }
     } else if (p) {
       const start = last;
       const frames = config.slow ? 16 : 1;
-      const verifyClick = a.includes("click") && !localOnly;
+      const verifyPoint = pointLike && !localOnly;
       if (pointerInput && visibility.park(p)) await delay(35);
       for (let i = 1; i <= frames; i++) {
         const next = {
@@ -2009,7 +2146,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
         // An intermediate hover can otherwise light up the button before
         // we compare it. Still catch replacements during the approach.
         const landing =
-          verifyClick &&
+          verifyPoint &&
           (i === frames ||
             (Math.abs(p.x - next.x) <= clickPatch.width / 2 &&
               Math.abs(p.y - next.y) <= clickPatch.height / 2));
@@ -2020,8 +2157,8 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
         if (landing) break;
         if (frames > 1) await delay(12);
       }
-      if (a.includes("click")) await delay(15);
-      if (a.includes("click")) await check();
+      if (pointLike) await delay(15);
+      if (pointLike) await check();
     }
     if (!ownPointer && pointerInput) {
       if (!p && visibility.park(last)) {
@@ -2033,7 +2170,20 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
           await guard.recheck(before, s);
           await check();
         }
-        await clicking(last);
+        await clicking(compositor ? last : screen.dipToScreenPoint(last));
+      }
+      if (a === "hold") {
+        if (!p && !localOnly) {
+          await guard.recheck(before, s);
+          await check();
+        }
+        await holding(compositor ? last : screen.dipToScreenPoint(last));
+      }
+      if (a === "drag" && dest) {
+        const fromPt = compositor ? last : screen.dipToScreenPoint(last);
+        const toPt = compositor ? dest : screen.dipToScreenPoint(dest);
+        await dragging(fromPt, toPt);
+        last = dest;
       }
       if (a === "scroll") {
         await check();
@@ -2117,7 +2267,11 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
     if (a === "type") guard.wrote(s.text);
     if (!localOnly) await delay(config.slow ? 250 : 55);
     await verify();
-    if (guard.unverified) break;
+    if (
+      guard.unverified &&
+      !(guard.continuousMode && steps[index + 1]?.action === "wait")
+    )
+      break;
   }
   return result;
 }
@@ -2214,7 +2368,14 @@ function connect() {
         patchMatches,
       }),
     zoom: (box, _frame, bound) => bound.zoom(box),
+    gridFrame: () => (compositor ? null : media("grid")),
+    gameMode: () => config.gameMode || null,
+    setContinuous: (active) => {
+      guard.continuousMode = Boolean(active);
+    },
     point: (text) => guard.point(text, config.language),
+    direct: (text) =>
+      !compositor && guard.direct(text, config.language, (steps) => act(steps)),
     partial: (text) => ui("partial", text),
     numbers: (text) => {
       const command = numberCommand(text, numbers.active, config.language);
@@ -2692,13 +2853,42 @@ ipcMain.on("next", (event, act, updateRequest) => {
 async function run(input, command) {
   if (browserCommand(input))
     return end("note", tr("Type browser commands in the bar."));
+  const previewToggle =
+    command === undefined ? togglePreviewCommand(input, config.language) : null;
+  if (previewToggle !== null) {
+    config.simulateActions = previewToggle;
+    if (!previewToggle) clearOverlay();
+    return end(
+      "done",
+      tr(previewToggle ? "Preview mode on" : "Preview mode off"),
+    );
+  }
+  const gameToggle =
+    command === undefined
+      ? toggleGameModeCommand(input, config.language)
+      : null;
+  if (gameToggle !== null) {
+    config.gameMode = gameToggle === "off" ? null : gameToggle;
+    guard.continuousMode = Boolean(config.gameMode);
+    const label = {
+      off: tr("Game mode off"),
+      continuous: tr("Continuous observation mode on"),
+      match3: tr("Match-3 game mode on"),
+      puzzle: tr("Puzzle game mode on"),
+      story: tr("Story game mode on"),
+    }[gameToggle];
+    return end("done", label);
+  }
   acted = false;
   if (command === undefined) numbers.clear();
   const step =
     command === undefined
       ? shortcuts.match(input, config.language)
       : { action: "numbers", command };
-  const target = !step && pointTarget(input, config.language);
+  const target =
+    !step &&
+    (pointTarget(input, config.language) ||
+      (!compositor && directTarget(input, config.language)));
   const saved = isWorkflow(input);
   // File operations stay local on GNOME. Replay still requests sharing.
   const localWorkflow = driver.gnome && saved && managesWorkflows(input);
@@ -2772,6 +2962,13 @@ async function run(input, command) {
       }
       if (await guard.point(input, config.language)) {
         if (token === epoch) finish(tr("Marked"));
+        return;
+      }
+      if (
+        !compositor &&
+        (await guard.direct(input, config.language, (steps) => act(steps)))
+      ) {
+        if (token === epoch) finish(tr("Done"));
         return;
       }
       if (token !== epoch) return;

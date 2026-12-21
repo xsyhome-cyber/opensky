@@ -179,12 +179,15 @@ public sealed class ActiveWindow {
   }
 
   static string Role(ControlType type) {
-    if (type == ControlType.Button) return "button";
+    if (type == ControlType.Button || type == ControlType.SplitButton) return "button";
     if (type == ControlType.Hyperlink) return "link";
     if (type == ControlType.CheckBox) return "checkbox";
     if (type == ControlType.TabItem) return "tab";
     if (type == ControlType.RadioButton) return "radio";
     if (type == ControlType.MenuItem) return "menuitem";
+    if (type == ControlType.Slider) return "slider";
+    if (type == ControlType.ListItem) return "listitem";
+    if (type == ControlType.TreeItem) return "treeitem";
     return null;
   }
 

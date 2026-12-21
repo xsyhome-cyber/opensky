@@ -1,8 +1,22 @@
 /* Marks drawn over other apps. The white edge keeps them clear on any page. */
 .mark {
+  --mark-color: var(--color-accent);
+  --mark-text: var(--color-text);
   animation: arrive 500ms var(--ease-out);
   box-sizing: border-box;
   position: absolute;
+}
+.mark.theme-ice {
+  --mark-color: var(--color-ice);
+  --mark-text: var(--color-on-light);
+}
+.mark.theme-ok {
+  --mark-color: var(--color-ok);
+  --mark-text: var(--color-on-light);
+}
+.mark.theme-warn {
+  --mark-color: var(--color-warn);
+  --mark-text: var(--color-on-light);
 }
 @keyframes arrive {
   from {
@@ -10,18 +24,34 @@
     transform: scale(0.96);
   }
 }
+@keyframes ring-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px var(--color-primary),
+      0 0 18px var(--color-glow);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow:
+      0 0 0 4px var(--color-primary),
+      0 0 32px var(--color-glow);
+    transform: scale(1.06);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
-  .mark {
+  .mark,
+  .ring {
     animation: none;
   }
 }
 .number,
 .mark span {
-  background: var(--color-accent);
+  background: var(--mark-color, var(--color-accent));
   box-shadow:
     0 0 0 2px var(--color-primary),
     0 5px 14px -3px var(--color-shadow);
-  color: var(--color-text);
+  color: var(--mark-text, var(--color-text));
   font-family: system-ui, sans-serif;
   font-size: var(--size-label);
 }
@@ -62,29 +92,52 @@
   transform: none;
 }
 .label path {
-  fill: var(--color-accent);
+  fill: var(--mark-color, var(--color-accent));
   stroke: var(--color-primary);
   stroke-linejoin: round;
   stroke-width: 8;
 }
 .box {
-  border: 3px solid var(--color-accent);
+  border: 3px solid var(--mark-color, var(--color-accent));
   border-radius: var(--radius-control);
   box-shadow:
     0 0 0 2px var(--color-primary),
     0 0 24px var(--color-glow);
 }
+.ring {
+  animation:
+    arrive 400ms var(--ease-out),
+    ring-pulse 1400ms var(--ease-out) infinite;
+  border: 3.5px solid var(--mark-color, var(--color-ice));
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 2px var(--color-primary),
+    0 0 24px var(--color-glow);
+}
 /* A level line is thinner than its stroke. */
-.line svg {
+.line svg,
+.arrow svg {
   display: block;
   filter: drop-shadow(0 0 1px var(--color-primary))
     drop-shadow(0 0 1px var(--color-primary));
   overflow: visible;
 }
-.line line {
-  stroke: var(--color-accent);
+.line line,
+.arrow line,
+.arrow polyline {
+  fill: none;
+  stroke: var(--mark-color, var(--color-accent));
   stroke-linecap: round;
+  stroke-linejoin: round;
   stroke-width: 4;
+}
+.arrow.dashed line {
+  stroke-dasharray: 8 6;
+}
+.arrow circle {
+  fill: var(--mark-color, var(--color-accent));
+  stroke: var(--color-primary);
+  stroke-width: 2;
 }
 .number {
   border-radius: var(--radius-control);

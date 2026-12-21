@@ -236,6 +236,50 @@ function linux(env = process.env, exec = run) {
           button === "right" ? "3" : "1",
         ]);
     },
+    async hold(p, { button = "left", ms = 600, delay, check } = {}) {
+      supported();
+      const { waitSlices } = require("./input-guard");
+      const btn = button === "right" ? "3" : "1";
+      if (hypr) throw Error("Long-press requires GNOME or an X11 session.");
+      await exec("xdotool", ["mousedown", "--clearmodifiers", btn]);
+      try {
+        await waitSlices(ms, check ? () => check(p) : undefined, delay);
+      } finally {
+        await exec("xdotool", ["mouseup", btn]).catch(() => {});
+      }
+    },
+    async drag(
+      from,
+      to,
+      {
+        button = "left",
+        ms = 120,
+        delay = require("node:timers/promises").setTimeout,
+        check,
+        stepMs = 12,
+      } = {},
+    ) {
+      supported();
+      const { dragPath, waitSlices } = require("./input-guard");
+      const btn = button === "right" ? "3" : "1";
+      if (hypr) throw Error("Dragging requires GNOME or an X11 session.");
+      await exec("xdotool", ["mousemove", String(from.x), String(from.y)]);
+      await exec("xdotool", ["mousedown", "--clearmodifiers", btn]);
+      let at = from;
+      try {
+        if (ms > 0)
+          await waitSlices(ms, check ? () => check(at) : undefined, delay);
+        for (const pt of dragPath(from, to)) {
+          await exec("xdotool", ["mousemove", String(pt.x), String(pt.y)]);
+          at = pt;
+          await delay(stepMs);
+          if (check) await check(pt);
+        }
+        await waitSlices(25, check ? () => check(at) : undefined, delay);
+      } finally {
+        await exec("xdotool", ["mouseup", btn]).catch(() => {});
+      }
+    },
     async scroll(dy) {
       supported();
       if (!dy) return;

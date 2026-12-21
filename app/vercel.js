@@ -51,6 +51,7 @@ class Vercel extends WhisperGateway {
 }
 
 class CustomGateway extends WhisperGateway {
+  static stream = true;
   static label = "Custom gateway";
 
   constructor(key, options, request) {

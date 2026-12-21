@@ -27,8 +27,17 @@ function numberCommand(input, active = false, language) {
     const phrase = input.trim().replace(/[。！.!]$/, "");
     if (/^(?:显示编号|顯示編號)$/.test(phrase)) return "show";
     if (/^(?:隐藏编号|隱藏編號)$/.test(phrase)) return "hide";
-    const pick = /^(?:点击编号|點擊編號) *(.*)$/s.exec(phrase);
-    if (pick) return selection(pick[1], chinese);
+    const pick =
+      /^(?:点击编号|點擊編號|点编号|點編號) *(.*)$/s.exec(phrase) ||
+      /^(?:点击|點擊|点|點)第 *(.+?) *[个個项項]?$/s.exec(phrase) ||
+      /^(?:点击|點擊|点|點) *(\d+|[一二三四五六七八九十]+) *[号號]$/s.exec(
+        phrase,
+      );
+    if (pick) return selection(pick[1].trim(), chinese);
+    if (active && /^(?:点击|點擊) *\d+$/.test(phrase)) {
+      const num = phrase.replace(/^(?:点击|點擊) */, "");
+      return selection(num, chinese);
+    }
     if (active && /^(?:点击|點擊)/.test(phrase)) return 0;
   }
   const text = spoken(input);

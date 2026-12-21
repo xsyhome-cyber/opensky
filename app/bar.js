@@ -595,6 +595,18 @@ async function media(kind, arg, fresh = false) {
   }
   const { videoWidth: w, videoHeight: h } = video;
   if (kind === "zoom") return detailSample(frameCanvas, video, arg);
+  if (kind === "grid") {
+    const gridCanvas = document.createElement("canvas");
+    if (frameCanvas.width > 0 && frameCanvas.height > 0) {
+      gridCanvas.width = frameCanvas.width;
+      gridCanvas.height = frameCanvas.height;
+      gridCanvas.getContext("2d").drawImage(frameCanvas, 0, 0);
+    } else {
+      drawScreen(gridCanvas, video, { x: 0, y: 0, width: w, height: h });
+    }
+    drawCoordinateGrid(gridCanvas);
+    return gridCanvas.toDataURL("image/jpeg", 0.84);
+  }
   if (kind !== "crop")
     return drawScreen(frameCanvas, video, { x: 0, y: 0, width: w, height: h });
   const c = document.createElement("canvas");

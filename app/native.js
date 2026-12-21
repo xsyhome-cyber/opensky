@@ -4,7 +4,10 @@ const {
   windowsKeys,
   windowsKeyboard,
   windowsTyping,
+  windowsMouse,
   windowsClick,
+  dragPath,
+  waitSlices,
   countPresses,
   countStrokes,
   waitForApprovalRelease,
@@ -102,6 +105,43 @@ function quartz() {
           emit(e);
         }
     },
+    async hold(p, { button = "left", ms = 600, delay, check } = {}) {
+      const right = button === "right";
+      emit(mouse(null, right ? 3 : 1, p, +right));
+      try {
+        await waitSlices(ms, check ? () => check(p) : undefined, delay);
+      } finally {
+        emit(mouse(null, right ? 4 : 2, p, +right));
+      }
+    },
+    async drag(
+      from,
+      to,
+      {
+        button = "left",
+        ms = 120,
+        delay = require("node:timers/promises").setTimeout,
+        check,
+        stepMs = 12,
+      } = {},
+    ) {
+      const right = button === "right";
+      let at = from;
+      emit(mouse(null, right ? 3 : 1, from, +right));
+      try {
+        if (ms > 0)
+          await waitSlices(ms, check ? () => check(at) : undefined, delay);
+        for (const pt of dragPath(from, to)) {
+          emit(mouse(null, right ? 7 : 6, pt, +right));
+          at = pt;
+          await delay(stepMs);
+          if (check) await check(pt);
+        }
+        await waitSlices(25, check ? () => check(at) : undefined, delay);
+      } finally {
+        emit(mouse(null, right ? 4 : 2, at, +right));
+      }
+    },
     scroll: (dy) => emit(wheel(null, 0, 1, "int", -dy)),
     key(code, down, mask) {
       const e = keyboard(null, code, down);
@@ -134,6 +174,11 @@ function windows() {
   const send = lib.func("uint32_t SendInput(uint32_t, const void *, int)");
   const active = lib.func("void *GetForegroundWindow()");
   const focus = lib.func("int SetForegroundWindow(void *)");
+  const windowAt = lib.func("void *WindowFromPoint(uint64_t)");
+  const ancestor = lib.func("void *GetAncestor(void *, uint32_t)");
+  const threadPid = lib.func(
+    "uint32_t GetWindowThreadProcessId(void *, _Out_ uint32_t *)",
+  );
   const classOf = lib.func("int GetClassNameW(void *, void *, int)");
   const keyboard = windowsKeyboard(lib.func("int16_t GetAsyncKeyState(int)"));
   const held = countPresses(keyboard);
@@ -165,6 +210,19 @@ function windows() {
   return {
     active,
     focus,
+    focusAt(p) {
+      const px = Math.round(p.x) >>> 0;
+      const py = Math.round(p.y) >>> 0;
+      const hit = windowAt((BigInt(py) << 32n) | BigInt(px));
+      if (!hit) return false;
+      const root = ancestor(hit, 2) || hit;
+      const fg = active();
+      if (fg && root === fg) return false;
+      const pid = [0];
+      threadPid(root, pid);
+      if (!pid[0] || pid[0] === process.pid) return false;
+      return Boolean(focus(root));
+    },
     // The taskbar has the keyboard for a moment while it moves between apps.
     passing(window) {
       const name = Buffer.alloc(64);
@@ -248,6 +306,16 @@ function windows() {
       [x, y, x + 1, y + 1].forEach((v, i) => area.writeInt32LE(v, i * 4));
       clip(area);
     },
+    pinBox(a, b) {
+      const area = Buffer.alloc(16);
+      [
+        Math.min(a.x, b.x),
+        Math.min(a.y, b.y),
+        Math.max(a.x, b.x) + 1,
+        Math.max(a.y, b.y) + 1,
+      ].forEach((v, i) => area.writeInt32LE(v, i * 4));
+      clip(area);
+    },
     unpin: () => clip(null),
     // The click also carries its own position.
     click(p, button, count) {
@@ -257,6 +325,48 @@ function windows() {
       const size = events.length / 40;
       if (send(size, events, 40) !== size)
         throw Error("Windows blocked input to this window.");
+    },
+    async hold(p, { button = "left", ms = 600, delay, check } = {}) {
+      const flag = button === "right" ? 8 : 2;
+      const area = [76, 77, 78, 79].map((index) => metric(index));
+      if (send(1, windowsMouse(p, area, flag), 40) !== 1)
+        throw Error("Windows blocked input to this window.");
+      try {
+        await waitSlices(ms, check ? () => check(p) : undefined, delay);
+      } finally {
+        send(1, windowsMouse(p, area, flag * 2), 40);
+      }
+    },
+    async drag(
+      from,
+      to,
+      {
+        button = "left",
+        ms = 120,
+        delay = require("node:timers/promises").setTimeout,
+        check,
+        stepMs = 12,
+      } = {},
+    ) {
+      const flag = button === "right" ? 8 : 2;
+      const area = [76, 77, 78, 79].map((index) => metric(index));
+      let at = from;
+      if (send(1, windowsMouse(from, area, flag), 40) !== 1)
+        throw Error("Windows blocked input to this window.");
+      try {
+        if (ms > 0)
+          await waitSlices(ms, check ? () => check(at) : undefined, delay);
+        for (const pt of dragPath(from, to)) {
+          if (send(1, windowsMouse(pt, area, 0), 40) !== 1)
+            throw Error("Windows blocked input to this window.");
+          at = pt;
+          await delay(stepMs);
+          if (check) await check(pt);
+        }
+        await waitSlices(25, check ? () => check(at) : undefined, delay);
+      } finally {
+        send(1, windowsMouse(at, area, flag * 2), 40);
+      }
     },
     scroll: (dy) => mouse(2048, 0, 0, -dy >>> 0, 0),
     key: (code, down) => key(code, down),

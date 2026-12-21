@@ -22,7 +22,10 @@ const zoomSteps = {
 const withZoom = {
   ...tool,
   description: tool.description + zoomInstructions,
-  parameters: { ...tool.parameters, properties: { steps: zoomSteps } },
+  parameters: {
+    ...tool.parameters,
+    properties: { ...tool.parameters.properties, steps: zoomSteps },
+  },
 };
 const desktopTool = (client) =>
   typeof client.zoom === "function" ? withZoom : tool;
@@ -40,6 +43,20 @@ function validRegion(region) {
     x + w <= 1000 &&
     y + h <= 1000
   );
+}
+
+function normalizeContinuousZoom(step) {
+  if (!step || typeof step !== "object" || step.action !== "zoom") return null;
+  if (step.effect != null && step.effect !== "none") return null;
+  let { x, y, w, h } = step;
+  if (![x, y, w, h].every((n) => typeof n === "number" && Number.isFinite(n)))
+    return null;
+  x = Math.max(0, Math.min(990, Math.round(x)));
+  y = Math.max(0, Math.min(990, Math.round(y)));
+  w = Math.max(10, Math.min(960, Math.round(w), 1000 - x));
+  h = Math.max(10, Math.min(960, Math.round(h), 1000 - y));
+  if (w < 10 || h < 10 || x + w > 1000 || y + h > 1000) return null;
+  return { x, y, w, h };
 }
 
 const inline = (image) =>
@@ -85,14 +102,22 @@ function inside(value, start, size, length) {
   );
 }
 function translate(step, crop, bounds) {
-  if (step.action === "wait") return step;
+  if (step.action === "wait" || step.action === "clear_marks") return step;
   const { x, y, w, h } = crop;
   const mark = ["box", "line"].includes(step.action);
   if (
     !mark &&
-    !["move", "click", "double_click", "right_click", "label"].includes(
-      step.action,
-    )
+    ![
+      "move",
+      "click",
+      "double_click",
+      "right_click",
+      "hold",
+      "drag",
+      "label",
+      "ring",
+      "arrow",
+    ].includes(step.action)
   )
     throw Error("Unsupported action");
   if (![step.x, step.y].every(Number.isFinite)) throw Error("Invalid position");
@@ -101,7 +126,18 @@ function translate(step, crop, bounds) {
     x: x + (step.x * w) / 1000,
     y: y + (step.y * h) / 1000,
   };
-  if (mark) {
+  if (step.action === "drag" || step.action === "arrow") {
+    if (![step.toX, step.toY].every(Number.isFinite))
+      throw Error("Invalid position");
+    point.toX = x + (step.toX * w) / 1000;
+    point.toY = y + (step.toY * h) / 1000;
+    if (
+      !inside(point.toX, x, w, bounds?.width) ||
+      !inside(point.toY, y, h, bounds?.height)
+    )
+      throw Error("Invalid position");
+  }
+  if (mark || (step.action === "ring" && step.w != null && step.h != null)) {
     point.w = Math.min((step.w * w) / 1000, 1000 - point.x);
     point.h = Math.min((step.h * h) / 1000, 1000 - point.y);
   } else if (
@@ -168,13 +204,28 @@ class View {
   }
 
   resolve(batch) {
+    const maxZooms = this.#client?.maxZooms ?? 3;
+    const relaxed = Boolean(this.#client?.continuousActive);
     if (Array.isArray(batch) && batch.some((s) => s?.action === "zoom")) {
+      if (relaxed) {
+        const nonWait = batch.filter((s) => s?.action !== "wait");
+        const box =
+          nonWait.length === 1 &&
+          !this.region &&
+          this.#source &&
+          this.count < maxZooms
+            ? normalizeContinuousZoom(nonWait[0])
+            : null;
+        if (!box) throw Error("Invalid region");
+        this.count++;
+        return { box };
+      }
       const step = batch[0];
       if (
         batch.length !== 1 ||
         this.region ||
         !this.#source ||
-        this.count >= 3 ||
+        this.count >= maxZooms ||
         step.effect !== "none" ||
         Object.keys(step).some(
           (k) => !["action", "x", "y", "w", "h", "effect"].includes(k),
@@ -188,9 +239,32 @@ class View {
     }
     const checked = validateModel(batch);
     if (!this.region) return { steps: checked };
-    if (checked.length !== 1) throw Error("Unsupported action");
+    const allowTrailingWait =
+      checked.length === 2 &&
+      checked[0].action !== "wait" &&
+      checked[1].action === "wait";
+    if (checked.length !== 1 && !allowTrailingWait)
+      throw Error("Unsupported action");
+    const clampEdge = (n) =>
+      relaxed && Number.isFinite(n) ? Math.max(1, Math.min(999, n)) : n;
     return {
-      steps: validate([translate(checked[0], this.region, this.#bounds)]),
+      steps: validate(
+        checked.map((s) =>
+          translate(
+            relaxed && s.action !== "wait" && s.action !== "clear_marks"
+              ? {
+                  ...s,
+                  ...(s.x != null ? { x: clampEdge(s.x) } : {}),
+                  ...(s.y != null ? { y: clampEdge(s.y) } : {}),
+                  ...(s.toX != null ? { toX: clampEdge(s.toX) } : {}),
+                  ...(s.toY != null ? { toY: clampEdge(s.toY) } : {}),
+                }
+              : s,
+            this.region,
+            this.#bounds,
+          ),
+        ),
+      ),
     };
   }
 
@@ -203,4 +277,10 @@ class View {
   }
 }
 
-module.exports = { View, desktopTool, validRegion, zoomInstructions };
+module.exports = {
+  View,
+  desktopTool,
+  validRegion,
+  normalizeContinuousZoom,
+  zoomInstructions,
+};

@@ -10,6 +10,14 @@ const {
   LocalCommands,
 } = require("./commands");
 const { View, desktopTool } = require("./zoom");
+const {
+  detectContinuousProfile,
+  usesCoordinateGrid,
+  continuousBudget,
+  continuousPrompt,
+  recordMemoryNote,
+  compactRoundMessages,
+} = require("./game-mode");
 
 // This check only adds a hint to the displayed answer. Some gateways leave
 // a closing tool tag and an extra brace after the JSON. Never dispatch it.
@@ -20,7 +28,9 @@ function desktopAsText(content) {
     const plan = JSON.parse(
       text.replace(/^<tool_call>/, "").replace(/}}?\s*<\/tool_call>$/, "}"),
     );
-    if (Object.keys(plan).length !== 1) return false;
+    const keys = Object.keys(plan);
+    if (!plan.steps || !keys.every((k) => k === "steps" || k === "note"))
+      return false;
     validate(plan.steps);
     return true;
   } catch {
@@ -125,148 +135,246 @@ class ChatCompletions {
           if (!turn.signal.aborted) this.done("Marked");
           return;
         }
+        if (this.direct && (await this.direct(text))) {
+          if (!turn.signal.aborted) this.done("Done");
+          return;
+        }
         if (turn.signal.aborted) return;
         audio = null;
+      } else if (text && this.direct && (await this.direct(text))) {
+        if (!turn.signal.aborted) this.done("Done");
+        return;
       }
       const dialogue =
         !audio && conversation(text, this.history, this.preferences);
-      const messages = dialogue || [
-        { role: "system", content: instructions + "\n" + this.preferences },
-        ...this.history,
-      ];
-      const prompt = audio
-        ? {
-            type: "input_audio",
-            input_audio: { format: "wav", data: audio.split(",")[1] },
-          }
-        : { type: "text", text };
-      const seen = new Set();
-      const view = new View(this);
-      let box, correctionRound;
-      for (let i = 0; i < 20; i++) {
-        // A correction keeps the original screen binding and input baseline.
-        if (i !== correctionRound) this.arm();
-        if (!dialogue && i !== correctionRound) {
-          this.status("Looking…");
-          const shot = await view.read(() => !turn.signal.aborted, box);
-          if (turn.signal.aborted) return;
-          const { image: url, hint, prompt: mode } = shot;
-          const content = [
-            i
-              ? {
-                  type: "text",
-                  text: mode || "Updated screen after your actions.",
-                }
-              : prompt,
-            ...(hint ? [{ type: "text", text: hint }] : []),
-            { type: "image_url", image_url: { url } },
-          ];
-          messages.push({ role: "user", content });
-        }
-        this.status("Thinking…");
-        const requestSignal = AbortSignal.any([
-          turn.signal,
-          AbortSignal.timeout(90000),
-        ]);
-        const res = await this.request(endpoint, {
-          method: "POST",
-          redirect: "error",
-          signal: requestSignal,
-          headers: {
-            ...(this.key ? { Authorization: "Bearer " + this.key } : {}),
-            "Content-Type": "application/json",
-            ...this.constructor.headers,
-          },
-          body: JSON.stringify(this.payload(messages, dialogue)),
-        }).catch((e) => {
-          throw Error(this.failure(e));
-        });
-        if (!res.ok)
-          throw Error(
-            {
-              401: "Check your " + label + " API key.",
-              402: label + " needs more credits.",
-              429: label + " rate limit reached. Try again shortly.",
-            }[res.status] ||
-              label + " returned " + res.status + ". Check model availability.",
-          );
-        const message = await this.read(
-          res,
-          requestSignal,
-          (partial) => {
-            if (!turn.signal.aborted) this.status(partial);
-          },
-          label,
-        );
-        if (turn.signal.aborted) return;
-        if (!message) throw Error("No response from " + label + ".");
-        if (!message.tool_calls?.length) {
-          if (typeof message.content !== "string" || !message.content.trim())
-            throw Error("No answer from this model.");
-          this.history = [
-            ...this.history,
-            { role: "user", content: text || "Previous spoken request" },
-            { role: "assistant", content: message.content },
-          ].slice(-8);
-          let answer = message.content;
-          if (!dialogue && desktopAsText(answer)) {
-            const hint =
-              "These steps came back as text and didn’t run. Choose a model that supports native tool calls.";
-            answer += "\n\n" + (this.tr?.(hint) ?? hint);
-          }
-          this.done(answer);
-          return;
-        }
-        if (
-          dialogue ||
-          message.tool_calls.length !== 1 ||
-          !message.tool_calls[0]?.id ||
-          message.tool_calls[0].function?.name !== tool.name
-        )
-          throw Error("Unsupported tool request.");
-        const call = message.tool_calls[0];
-        if (typeof call.id !== "string" || seen.has(call.id))
-          throw Error("Paused · Duplicate tool request.");
-        seen.add(call.id);
-        let parsed;
-        try {
-          parsed = JSON.parse(call.function.arguments);
-        } catch {
-          throw Error("Invalid tool arguments from " + label + ".");
-        }
-        let next;
-        try {
-          next = view.resolve(parsed?.steps);
-        } catch (error) {
-          if (
-            !this.constructor.correctBatchSize ||
-            correctionRound !== undefined ||
-            !(error instanceof InvalidStepCount)
+      const persistentMode = this.gameMode?.() || null;
+      const profile = !dialogue
+        ? detectContinuousProfile(
+            text,
+            persistentMode,
+            this.lastContinuousProfile,
           )
-            throw error;
-          // Discard even a string that looks like steps. Only a fresh
-          // tool call can supply actions, within the same round limit.
-          correctionRound = i + 1;
-          const size = box ? "one step" : `1 to ${maxSteps} steps`;
-          messages.at(-1).content.push({
-            type: "text",
-            text: `Nothing ran in your last call. Do not repeat earlier actions. Send a steps array with ${size} in the next desktop call, or answer in text if no action is needed.`,
-          });
-          continue;
-        }
-        box = next.box;
-        const result = box
-          ? "Read only. No input sent."
-          : await view.act(next.steps);
-        if (turn.signal.aborted) return;
-        messages.at(-1).content.splice(1);
-        messages.push(message, {
-          role: "tool",
-          tool_call_id: call.id,
-          content: result || "Executed",
-        });
+        : null;
+      this.lastContinuousProfile = profile;
+      const { maxRounds, maxZooms } = continuousBudget(profile);
+      const prevMaxZooms = this.maxZooms;
+      const prevContinuousActive = this.continuousActive;
+      if (profile) {
+        this.maxZooms = maxZooms;
+        this.continuousActive = true;
+        this.setContinuous?.(true);
       }
-      throw Error("Paused after 20 steps.");
+      try {
+        const baseSystem = instructions + "\n" + this.preferences;
+        const messages = dialogue || [
+          {
+            role: "system",
+            content: profile
+              ? baseSystem + "\n" + continuousPrompt(profile)
+              : baseSystem,
+          },
+          ...this.history,
+        ];
+        const prompt = audio
+          ? {
+              type: "input_audio",
+              input_audio: { format: "wav", data: audio.split(",")[1] },
+            }
+          : { type: "text", text };
+        const seen = new Set();
+        const view = new View(this);
+        let box, correctionRound;
+        let planFixes = 0;
+        let memoryLedger = [];
+        for (let i = 0; i < maxRounds; i++) {
+          // A correction keeps the original screen binding and input baseline.
+          if (i !== correctionRound) this.arm();
+          if (!dialogue && i !== correctionRound) {
+            this.status("Looking…");
+            const shot = await view.read(() => !turn.signal.aborted, box);
+            if (turn.signal.aborted) return;
+            let { image: url, hint, prompt: mode } = shot;
+            if (
+              profile &&
+              !box &&
+              usesCoordinateGrid(profile) &&
+              this.gridFrame
+            ) {
+              const gridded = await this.gridFrame();
+              if (turn.signal.aborted) return;
+              if (gridded) url = gridded;
+            }
+            const followUpText = profile
+              ? [
+                  `[Round ${i + 1}/${maxRounds} · ${profile}]`,
+                  memoryLedger.length
+                    ? "Working memory:\n" + memoryLedger.join("\n")
+                    : "",
+                  mode || "Updated screen after your actions.",
+                ]
+                  .filter(Boolean)
+                  .join("\n")
+              : mode || "Updated screen after your actions.";
+            const content = [
+              i
+                ? {
+                    type: "text",
+                    text: followUpText,
+                  }
+                : prompt,
+              ...(hint ? [{ type: "text", text: hint }] : []),
+              { type: "image_url", image_url: { url } },
+            ];
+            messages.push({ role: "user", content });
+          }
+          this.status("Thinking…");
+          const requestSignal = AbortSignal.any([
+            turn.signal,
+            AbortSignal.timeout(90000),
+          ]);
+          const sendRequest = () =>
+            this.request(endpoint, {
+              method: "POST",
+              redirect: "error",
+              signal: requestSignal,
+              headers: {
+                ...(this.key ? { Authorization: "Bearer " + this.key } : {}),
+                "Content-Type": "application/json",
+                ...this.constructor.headers,
+              },
+              body: JSON.stringify(this.payload(messages, dialogue)),
+            }).catch((e) => {
+              throw Error(this.failure(e));
+            });
+          let res = await sendRequest();
+          if (
+            !res.ok &&
+            i === 0 &&
+            [502, 503, 504].includes(res.status) &&
+            !turn.signal.aborted
+          ) {
+            await require("node:timers/promises")
+              .setTimeout(180, null, { signal: requestSignal })
+              .catch(() => {});
+            if (turn.signal.aborted) return;
+            res = await sendRequest();
+          }
+          if (!res.ok)
+            throw Error(
+              {
+                401: "Check your " + label + " API key.",
+                402: label + " needs more credits.",
+                429: label + " rate limit reached. Try again shortly.",
+              }[res.status] ||
+                label +
+                  " returned " +
+                  res.status +
+                  ". Check model availability.",
+            );
+          const message = await this.read(
+            res,
+            requestSignal,
+            (partial) => {
+              if (!turn.signal.aborted) this.status(partial);
+            },
+            label,
+          );
+          if (turn.signal.aborted) return;
+          if (!message) throw Error("No response from " + label + ".");
+          if (!message.tool_calls?.length) {
+            if (typeof message.content !== "string" || !message.content.trim())
+              throw Error("No answer from this model.");
+            this.history = [
+              ...this.history,
+              { role: "user", content: text || "Previous spoken request" },
+              { role: "assistant", content: message.content },
+            ].slice(-8);
+            let answer = message.content;
+            if (!dialogue && desktopAsText(answer)) {
+              const hint =
+                "These steps came back as text and didn’t run. Choose a model that supports native tool calls.";
+              answer += "\n\n" + (this.tr?.(hint) ?? hint);
+            }
+            this.done(answer);
+            return;
+          }
+          if (
+            dialogue ||
+            message.tool_calls.length !== 1 ||
+            !message.tool_calls[0]?.id ||
+            message.tool_calls[0].function?.name !== tool.name
+          )
+            throw Error("Unsupported tool request.");
+          const call = message.tool_calls[0];
+          if (typeof call.id !== "string" || seen.has(call.id))
+            throw Error("Paused · Duplicate tool request.");
+          seen.add(call.id);
+          let parsed;
+          try {
+            parsed = JSON.parse(call.function.arguments);
+          } catch {
+            throw Error("Invalid tool arguments from " + label + ".");
+          }
+          let next;
+          try {
+            next = view.resolve(parsed?.steps);
+          } catch (error) {
+            const recoverableInContinuous =
+              Boolean(profile) &&
+              planFixes < 4 &&
+              /^(?:Expected 1–|Invalid region|Invalid position|Unsupported action|Unsupported app|Unsupported shortcut|Invalid text|Wait 100|Hold 100|Drag hold)/.test(
+                error?.message || "",
+              );
+            const recoverableOffice =
+              !profile &&
+              this.constructor.correctBatchSize &&
+              correctionRound === undefined &&
+              error instanceof InvalidStepCount;
+            if (!recoverableInContinuous && !recoverableOffice) throw error;
+            // Discard even a string that looks like steps. Only a fresh
+            // tool call can supply actions, within the same round limit.
+            correctionRound = i + 1;
+            planFixes++;
+            const guidance =
+              profile && view.region
+                ? `Nothing ran (${error.message}). You are currently viewing a close-up image: do NOT call zoom again; send ONE click or drag step (plus optional wait) within 1–999 of this close-up, or a single wait step to return to the full screen.`
+                : profile
+                  ? `Nothing ran (${error.message}).${error.hint ? " " + error.hint : ""} Send a valid desktop call with 1–${maxSteps} steps and coordinates within 0–1000 (prefer direct drag/click without zoom when targets are already visible).`
+                  : `Nothing ran in your last call. Do not repeat earlier actions. Send a steps array with ${box ? "one step" : `1 to ${maxSteps} steps`} in the next desktop call, or answer in text if no action is needed.`;
+            messages.at(-1).content.push({
+              type: "text",
+              text: guidance,
+            });
+            continue;
+          }
+          box = next.box;
+          const result = box
+            ? "Read only. No input sent."
+            : await view.act(next.steps);
+          if (turn.signal.aborted) return;
+          messages.at(-1).content.splice(1);
+          messages.push(message, {
+            role: "tool",
+            tool_call_id: call.id,
+            content: result || "Executed",
+          });
+          if (profile) {
+            memoryLedger = recordMemoryNote(
+              memoryLedger,
+              i,
+              parsed?.note,
+              box ? [{ action: "zoom", ...box }] : next.steps,
+              result,
+            );
+            compactRoundMessages(messages, 10);
+          }
+        }
+        throw Error(`Paused after ${maxRounds} steps.`);
+      } finally {
+        this.maxZooms = prevMaxZooms;
+        this.continuousActive = prevContinuousActive;
+        if (profile && !this.gameMode?.()) this.setContinuous?.(false);
+      }
     } catch (e) {
       if (turn.signal.aborted) return;
       this.fail(
