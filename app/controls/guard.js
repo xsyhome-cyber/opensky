@@ -551,15 +551,20 @@ class Guard {
     return async (steps, region) => {
       check();
       if (capture.used || capture.observation !== this.observation) stale();
-      capture.used = true;
       // The result of a click, scroll or app change cannot be the picture
-      // used to choose a subsequent point. Reject the entire plan up front.
+      // used to choose a subsequent point in normal office mode. In continuous
+      // game mode, allow a two-point pair (e.g. click tile A -> click tile B,
+      // or click inventory item -> click puzzle lock).
       let changed = false;
+      let points = 0;
       for (const step of steps) {
-        if (changed && pointAction(step.action))
+        const isPoint = pointAction(step.action);
+        if (isPoint) points++;
+        if (changed && isPoint && (!this.continuousMode || points > 2))
           throw Error("Paused · Waiting for a new screen.");
         changed ||= mutates(step);
       }
+      capture.used = true;
       return dispatch(steps, check, region);
     };
   }
@@ -587,7 +592,7 @@ class Guard {
       throw Error("Paused · Waiting for a new screen.");
     const click = pointAction(step.action);
     let item =
-      click && step.x != null && observation
+      !this.continuousMode && click && step.x != null && observation
         ? hit(await (observation.map ??= this.map()), step.x, step.y)
         : null;
     signal.throwIfAborted();
@@ -710,10 +715,7 @@ class Guard {
         if (area === false) stale();
         this.aimed = at;
       }
-      if (
-        this.patchMatches(frame, now, step, area) ||
-        (this.continuousMode && !allowed)
-      )
+      if (this.continuousMode || this.patchMatches(frame, now, step, area))
         break;
       if (!--looks) {
         await this.waitForPaint(before, step);
@@ -734,7 +736,7 @@ class Guard {
     if (!item) {
       // A matching patch is insufficient when a different window has
       // identical pixels. Keep the original window for the final hit check.
-      const focus = click && (await observation?.focus);
+      const focus = !this.continuousMode && click && (await observation?.focus);
       signal.throwIfAborted();
       return focus ? { frame, focus } : { frame };
     }
@@ -858,7 +860,7 @@ class Guard {
       if (same !== true) stale();
       await this.waitForPaint(before, step);
     }
-    if (before.focus) {
+    if (before.focus && !this.continuousMode) {
       const current = await this.focused();
       signal.throwIfAborted();
       if (

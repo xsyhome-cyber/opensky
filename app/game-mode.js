@@ -82,14 +82,25 @@ function toggleGameModeCommand(input, language = "auto") {
   return null;
 }
 
-function detectContinuousProfile(text, activeMode = null) {
+function detectContinuousProfile(text, activeMode = null, fallbackMode = null) {
   const base = activeMode && PROFILES.includes(activeMode) ? activeMode : null;
-  if (typeof text !== "string" || !text.trim()) return base;
+  if (typeof text !== "string" || !text.trim()) return base || fallbackMode;
   const s = text.trim().toLowerCase();
 
-  // Match-3 / tile-matching cues (消消乐 / 三消 / 连连看 / 宝石迷阵 / Candy Crush)
+  // Carry-on / retry / continuation keeps the active or previous continuous profile
   if (
-    /(?:消消乐|消消樂|三消|连连看|連連看|开心消消乐|開心消消樂|宝石迷阵|寶石迷陣|candy\s*crush|match[- ]?3|bejeweled|tile[- ]?match|消除棋盘|消除方塊|消除方块)/iu.test(
+    fallbackMode &&
+    PROFILES.includes(fallbackMode) &&
+    /(?:^carry on with this request|^继续$|^繼續$|^继续玩|^繼續玩|^接着玩|^接著玩|^再来|^再來|^keep going|^continue)/iu.test(
+      s,
+    )
+  ) {
+    return base || fallbackMode;
+  }
+
+  // Match-3 / tile-matching cues (消消乐 / 三消 / 消除 / 棋子 / HuniePop / Candy Crush)
+  if (
+    /(?:消消乐|消消樂|三消|连连看|連連看|开心消消乐|開心消消樂|宝石迷阵|寶石迷陣|huniepop|hunie\s*pop|candy\s*crush|match[- ]?3|bejeweled|tile[- ]?match|消除|连消|連消|交换棋子|交換棋子|移动棋子|移動棋子|棋盘消除|棋盤消除)/iu.test(
       s,
     )
   ) {
@@ -98,7 +109,7 @@ function detectContinuousProfile(text, activeMode = null) {
 
   // Puzzle / escape room / riddle cues (解谜 / 解迷 / 密室逃脱 / 机关 / 密码锁)
   if (
-    /(?:解谜|解謎|解迷|密室逃脱|密室逃脫|破译密码|破譯密碼|解开机关|解開機關|密码锁|密碼鎖|华容道|華容道|数独|數獨|推箱子|寻物|尋物|escape\s+room|puzzle\s+game|solve\s+the\s+(?:puzzle|riddle|lock|cipher)|point[- ]and[- ]click\s+adventure)/iu.test(
+    /(?:解谜|解謎|解迷|密室逃脱|密室逃脫|密室|破译密码|破譯密碼|解开机关|解開機關|密码锁|密碼鎖|华容道|華容道|数独|數獨|推箱子|寻物|尋物|escape\s+room|puzzle\s+game|solve\s+the\s+(?:puzzle|riddle|lock|cipher)|point[- ]and[- ]click\s+adventure)/iu.test(
       s,
     )
   ) {
@@ -107,27 +118,29 @@ function detectContinuousProfile(text, activeMode = null) {
 
   // Story / visual novel / narrative dialogue cues (剧情 / 过剧情 / 视觉小说 / Galgame / AVG / 对话选项)
   if (
-    /(?:剧情游戏|劇情遊戲|过剧情|過劇情|推进剧情|推進劇情|推剧情|推劇情|自动剧情|自動劇情|读剧情|讀劇情|看剧情|看劇情|视觉小说|視覺小說|galgame|avg游戏|对话选项|對話選項|剧情分支|劇情分支|visual\s+novel|story\s+game|advance\s+(?:the\s+)?(?:dialogue|story)|auto[- ]?advance\s+dialogue)/iu.test(
+    /(?:剧情游戏|劇情遊戲|过剧情|過劇情|推进剧情|推進劇情|推剧情|推劇情|自动剧情|自動劇情|读剧情|讀劇情|看剧情|看劇情|视觉小说|視覺小說|galgame|avg|恋爱游戏|戀愛遊戲|对话选项|對話選項|剧情分支|劇情分支|visual\s+novel|story\s+game|advance\s+(?:the\s+)?(?:dialogue|story)|auto[- ]?advance\s+dialogue)/iu.test(
       s,
     )
   ) {
     return "story";
   }
 
-  // General continuous multi-round observation / gameplay cues
+  // General continuous multi-round observation / gameplay cues (帮我玩 / 玩这关 / 过关 / 一直观察)
   if (
-    /(?:一直观察|一直觀察|持续观察|持續觀察|连续观察|連續觀察|连续操作|連續操作|一直玩|帮我通关|幫我通關|帮我打过|幫我打過|自动玩|自動玩|直到通关|直到通關|直到出现|直到出現|keep\s+(?:playing|watching|observing)\s+until|play\s+this\s+(?:level|stage|game)|continuous\s+observation)/iu.test(
+    /(?:一直观察|一直觀察|持续观察|持續觀察|连续观察|連續觀察|连续操作|連續操作|一直玩|帮我玩|幫我玩|玩这|玩這|玩一局|玩一下|玩游戏|玩遊戲|打游戏|打遊戲|打这关|打這關|过这关|過這關|帮我过|幫我過|帮我通关|幫我通關|帮我打过|幫我打過|过关|過關|自动玩|自動玩|直到通关|直到通關|直到出现|直到出現|keep\s+(?:playing|watching|observing)|play\s+(?:this|for\s+me|the\s+game)|beat\s+this\s+(?:level|stage)|continuous\s+observation)/iu.test(
       s,
     )
   ) {
-    return base || "continuous";
+    return base || fallbackMode || "continuous";
   }
 
   return base;
 }
 
 function usesCoordinateGrid(profile) {
-  return profile === "match3" || profile === "puzzle";
+  return (
+    profile === "match3" || profile === "puzzle" || profile === "continuous"
+  );
 }
 
 function continuousBudget(profile) {
@@ -150,10 +163,10 @@ function continuousPrompt(profile) {
     return [
       ...shared,
       "MATCH-3 (消消乐 / 三消) BOARD STRATEGY:",
-      "- Use the overlaid 0–1000 coordinate ruler grid on the screenshot to locate exact tile centers. Estimate board bounds, rows, and columns before swapping.",
-      "- Swaps MUST be strictly orthogonal between adjacent tiles (`drag` from tile A center `(x,y)` to adjacent neighbor B center `(toX,toY)` with `ms: 90`, keeping `|toX - x| <= 8` for vertical swaps or `|toY - y| <= 8` for horizontal swaps; if a game prefers click-to-swap, click tile A then wait/click tile B).",
-      "- Move priority: (1) combine two special boosters, (2) create 5-in-a-row / T-shape / L-shape / 4-in-a-row boosters, (3) clear level objectives/blockers (ice, locks, jelly, crates), (4) match near the BOTTOM of the board to trigger gravity cascades.",
-      '- Always include `{"action":"wait","ms":1600,"settle":true,"effect":"none"}` right after each swap so falling cascades finish before the next screenshot.',
+      "- Use the overlaid 0–1000 coordinate ruler grid on the screenshot to locate exact tile centers. Do NOT waste turns calling `zoom` on an already visible board — act directly on full-screen grid coordinates!",
+      "- Swaps MUST be strictly orthogonal between adjacent tiles (`drag` from tile A center `(x,y)` to adjacent neighbor B center `(toX,toY)` with `ms: 110`, keeping `|toX - x| <= 8` for vertical swaps or `|toY - y| <= 8` for horizontal swaps; if drag fails in a click-swap game, click tile A then click tile B in one call).",
+      "- Move priority: (1) combine two special boosters, (2) create 5-in-a-row / T-shape / L-shape / 4-in-a-row boosters, (3) clear level objectives/blockers (ice, locks, jelly, crates) or high-priority tokens, (4) match near the BOTTOM of the board to trigger gravity cascades.",
+      '- Always include `{"action":"wait","ms":1700,"settle":true,"effect":"none"}` right after each swap in the SAME `desktop` call so falling cascades finish before the next screenshot.',
       "- Record any swap that snapped back without matching in `note` (e.g. `Failed:(420,510)->(490,510)`) and NEVER try that exact swap again on the same board.",
     ].join("\n");
   }

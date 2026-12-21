@@ -149,12 +149,19 @@ class ChatCompletions {
         !audio && conversation(text, this.history, this.preferences);
       const persistentMode = this.gameMode?.() || null;
       const profile = !dialogue
-        ? detectContinuousProfile(text, persistentMode)
+        ? detectContinuousProfile(
+            text,
+            persistentMode,
+            this.lastContinuousProfile,
+          )
         : null;
+      this.lastContinuousProfile = profile;
       const { maxRounds, maxZooms } = continuousBudget(profile);
       const prevMaxZooms = this.maxZooms;
+      const prevContinuousActive = this.continuousActive;
       if (profile) {
         this.maxZooms = maxZooms;
+        this.continuousActive = true;
         this.setContinuous?.(true);
       }
       try {
@@ -177,6 +184,7 @@ class ChatCompletions {
         const seen = new Set();
         const view = new View(this);
         let box, correctionRound;
+        let planFixes = 0;
         let memoryLedger = [];
         for (let i = 0; i < maxRounds; i++) {
           // A correction keeps the original screen binding and input baseline.
@@ -311,19 +319,31 @@ class ChatCompletions {
           try {
             next = view.resolve(parsed?.steps);
           } catch (error) {
-            if (
-              !this.constructor.correctBatchSize ||
-              correctionRound !== undefined ||
-              !(error instanceof InvalidStepCount)
-            )
-              throw error;
+            const recoverableInContinuous =
+              Boolean(profile) &&
+              planFixes < 4 &&
+              /^(?:Expected 1–|Invalid region|Invalid position|Unsupported action|Unsupported app|Unsupported shortcut|Invalid text|Wait 100|Hold 100|Drag hold)/.test(
+                error?.message || "",
+              );
+            const recoverableOffice =
+              !profile &&
+              this.constructor.correctBatchSize &&
+              correctionRound === undefined &&
+              error instanceof InvalidStepCount;
+            if (!recoverableInContinuous && !recoverableOffice) throw error;
             // Discard even a string that looks like steps. Only a fresh
             // tool call can supply actions, within the same round limit.
             correctionRound = i + 1;
-            const size = box ? "one step" : `1 to ${maxSteps} steps`;
+            planFixes++;
+            const guidance =
+              profile && view.region
+                ? `Nothing ran (${error.message}). You are currently viewing a close-up image: do NOT call zoom again; send ONE click or drag step (plus optional wait) within 1–999 of this close-up, or a single wait step to return to the full screen.`
+                : profile
+                  ? `Nothing ran (${error.message}).${error.hint ? " " + error.hint : ""} Send a valid desktop call with 1–${maxSteps} steps and coordinates within 0–1000 (prefer direct drag/click without zoom when targets are already visible).`
+                  : `Nothing ran in your last call. Do not repeat earlier actions. Send a steps array with ${box ? "one step" : `1 to ${maxSteps} steps`} in the next desktop call, or answer in text if no action is needed.`;
             messages.at(-1).content.push({
               type: "text",
-              text: `Nothing ran in your last call. Do not repeat earlier actions. Send a steps array with ${size} in the next desktop call, or answer in text if no action is needed.`,
+              text: guidance,
             });
             continue;
           }
@@ -352,6 +372,7 @@ class ChatCompletions {
         throw Error(`Paused after ${maxRounds} steps.`);
       } finally {
         this.maxZooms = prevMaxZooms;
+        this.continuousActive = prevContinuousActive;
         if (profile && !this.gameMode?.()) this.setContinuous?.(false);
       }
     } catch (e) {

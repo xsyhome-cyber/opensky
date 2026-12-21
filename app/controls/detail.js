@@ -1,4 +1,4 @@
-const { validRegion } = require("../zoom");
+const { validRegion, normalizeContinuousZoom } = require("../zoom");
 const { detailRect } = require("../screen-sample");
 const changed = "Paused · The target changed. Ask again.";
 
@@ -44,13 +44,17 @@ function bindScreen(
       if (reviewing() || reviewCount() !== reviews) throw Error(changed);
     };
     check();
-    if (!validRegion(box)) throw Error("Invalid region");
+    const okRegion = guard.continuousMode
+      ? Boolean(normalizeContinuousZoom({ action: "zoom", ...box }))
+      : validRegion(box);
+    if (!okRegion) throw Error("Invalid region");
     const hands = guard.hands();
     const shot = await media("zoom", box);
     check();
     if (
       !shot?.image ||
-      !patchMatches(frame, shot.frame, { action: "wait" }, box)
+      (!guard.continuousMode &&
+        !patchMatches(frame, shot.frame, { action: "wait" }, box))
     )
       throw Error(changed);
     guard.saw(shot.frame, hands);

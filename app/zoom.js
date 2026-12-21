@@ -45,6 +45,20 @@ function validRegion(region) {
   );
 }
 
+function normalizeContinuousZoom(step) {
+  if (!step || typeof step !== "object" || step.action !== "zoom") return null;
+  if (step.effect != null && step.effect !== "none") return null;
+  let { x, y, w, h } = step;
+  if (![x, y, w, h].every((n) => typeof n === "number" && Number.isFinite(n)))
+    return null;
+  x = Math.max(0, Math.min(990, Math.round(x)));
+  y = Math.max(0, Math.min(990, Math.round(y)));
+  w = Math.max(10, Math.min(960, Math.round(w), 1000 - x));
+  h = Math.max(10, Math.min(960, Math.round(h), 1000 - y));
+  if (w < 10 || h < 10 || x + w > 1000 || y + h > 1000) return null;
+  return { x, y, w, h };
+}
+
 const inline = (image) =>
   typeof image === "string" &&
   (image.length - image.indexOf(",") - 1) % 4 === 0 &&
@@ -191,7 +205,21 @@ class View {
 
   resolve(batch) {
     const maxZooms = this.#client?.maxZooms ?? 3;
+    const relaxed = Boolean(this.#client?.continuousActive);
     if (Array.isArray(batch) && batch.some((s) => s?.action === "zoom")) {
+      if (relaxed) {
+        const nonWait = batch.filter((s) => s?.action !== "wait");
+        const box =
+          nonWait.length === 1 &&
+          !this.region &&
+          this.#source &&
+          this.count < maxZooms
+            ? normalizeContinuousZoom(nonWait[0])
+            : null;
+        if (!box) throw Error("Invalid region");
+        this.count++;
+        return { box };
+      }
       const step = batch[0];
       if (
         batch.length !== 1 ||
@@ -217,9 +245,25 @@ class View {
       checked[1].action === "wait";
     if (checked.length !== 1 && !allowTrailingWait)
       throw Error("Unsupported action");
+    const clampEdge = (n) =>
+      relaxed && Number.isFinite(n) ? Math.max(1, Math.min(999, n)) : n;
     return {
       steps: validate(
-        checked.map((s) => translate(s, this.region, this.#bounds)),
+        checked.map((s) =>
+          translate(
+            relaxed && s.action !== "wait" && s.action !== "clear_marks"
+              ? {
+                  ...s,
+                  ...(s.x != null ? { x: clampEdge(s.x) } : {}),
+                  ...(s.y != null ? { y: clampEdge(s.y) } : {}),
+                  ...(s.toX != null ? { toX: clampEdge(s.toX) } : {}),
+                  ...(s.toY != null ? { toY: clampEdge(s.toY) } : {}),
+                }
+              : s,
+            this.region,
+            this.#bounds,
+          ),
+        ),
       ),
     };
   }
@@ -233,4 +277,10 @@ class View {
   }
 }
 
-module.exports = { View, desktopTool, validRegion, zoomInstructions };
+module.exports = {
+  View,
+  desktopTool,
+  validRegion,
+  normalizeContinuousZoom,
+  zoomInstructions,
+};

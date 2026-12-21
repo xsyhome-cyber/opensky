@@ -1887,8 +1887,14 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
           .some(({ action }) => action === "type" || action === "press"),
       };
     };
+    const ensureGameWindowFocus = async (place) => {
+      if (guard.continuousMode && windows && driver.focusAt?.(place)) {
+        await delay(45);
+      }
+    };
     const clicking = async (place) => {
       checkCapture?.();
+      await ensureGameWindowFocus(place);
       const double = a === "double_click" ? 2 : 1;
       // Windows tells that a button went down, not how often.
       starts({ clicks: mac ? double : 1 });
@@ -1905,6 +1911,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
     };
     const holding = async (place) => {
       checkActiveInput();
+      await ensureGameWindowFocus(place);
       starts({ clicks: 1 });
       try {
         await driver.hold(place, {
@@ -1918,6 +1925,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
     };
     const dragging = async (fromPlace, toPlace) => {
       checkActiveInput();
+      await ensureGameWindowFocus(fromPlace);
       starts({ clicks: 1 });
       if (ownPointer) {
         sendMark({
@@ -2033,7 +2041,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
         const maxMs = s.ms ?? 2200;
         const start = performance.now();
         const initial = Math.min(420, maxMs);
-        await waitSlices(initial, delay, () => check());
+        await waitSlices(initial, () => check(), delay);
         let prevFp = null;
         let calmStreak = 0;
         while (performance.now() - start < maxMs) {
@@ -2050,12 +2058,16 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
           prevFp = fp;
           const left = maxMs - (performance.now() - start);
           if (left <= 0) break;
-          await waitSlices(Math.min(180, left), delay, () => check());
+          await waitSlices(Math.min(180, left), () => check(), delay);
         }
       } else if (s.ms != null) {
-        await waitSlices(s.ms, delay, async () => {
-          if (!localOnly) await check();
-        });
+        await waitSlices(
+          s.ms,
+          async () => {
+            if (!localOnly) await check();
+          },
+          delay,
+        );
       } else {
         await delay(400);
       }
@@ -2238,7 +2250,11 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
     if (a === "type") guard.wrote(s.text);
     if (!localOnly) await delay(config.slow ? 250 : 55);
     await verify();
-    if (guard.unverified) break;
+    if (
+      guard.unverified &&
+      !(guard.continuousMode && steps[index + 1]?.action === "wait")
+    )
+      break;
   }
   return result;
 }

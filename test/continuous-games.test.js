@@ -315,3 +315,195 @@ test("Guard continuousMode tolerates live game animations, advances same-spot st
   );
   assert.equal(approvals, 1);
 });
+
+test("HuniePop real-world regressions: large board zoom, animated detail.js zoom, unfocused window shift, two-click swap, and self-healing Invalid region", async () => {
+  const { bindScreen } = require("../app/controls/detail");
+  assert.equal(detectContinuousProfile("帮我消除一下"), "match3");
+  assert.equal(detectContinuousProfile("帮我玩这关"), "continuous");
+  assert.equal(
+    detectContinuousProfile(
+      "Carry on with this request. Part of it may already be done: 帮我玩",
+      null,
+      "match3",
+    ),
+    "match3",
+  );
+
+  // Unfocused Explorer -> HuniePop focus shift + animated board + two-click swap
+  let currentWindow = "explorer-win";
+  let currentFrame = picture("board-idle-1");
+  const executed = [];
+  const guard = new Guard({
+    access: {
+      close() {},
+      // Explorer had a UIA button at (300, 400) that disappears once HuniePop activates
+      run: async (op) =>
+        op === "snapshot"
+          ? {
+              window: currentWindow,
+              controls: [
+                {
+                  id: "exp-btn",
+                  role: "button",
+                  name: "Folder",
+                  x: 250,
+                  y: 350,
+                  width: 120,
+                  height: 100,
+                },
+              ],
+            }
+          : false,
+      focus: async () =>
+        currentWindow
+          ? {
+              window: currentWindow,
+              frame: { x: 0, y: 0, width: 1280, height: 720 },
+            }
+          : null,
+    },
+    bounds: () => ({ x: 0, y: 0, width: 1280, height: 720 }),
+    read: async () => currentFrame,
+    approve: async () => true,
+    patchMatches: (a, b) => a === b,
+    showLabel() {},
+    delay: async () => {},
+    reviewMode: () => "matters",
+    front: () => ({ id: "huniepop.exe", name: "HuniePop" }),
+    clicks: () => 0,
+    strokes: () => 0,
+    inFront: () => currentWindow,
+  });
+
+  const errors = [];
+  const done = [];
+  let callNum = 0;
+
+  const client = new CustomGateway(
+    "",
+    {
+      model: "vision-pro",
+      baseUrl: "https://example.com/v1",
+      preferences: "",
+      arm() {},
+      cancel() {},
+      status() {},
+      setContinuous: (flag) => {
+        guard.continuousMode = flag;
+      },
+      frame: async () => {
+        guard.saw(currentFrame, guard.hands());
+        return currentFrame;
+      },
+      observe: (f) => guard.observe(f, false),
+      bind: (f) =>
+        bindScreen(f, {
+          guard,
+          act: async (steps) => {
+            for (const s of steps) {
+              if (s.action === "wait") continue;
+              // Animation + focus shift to HuniePop right before click/drag
+              currentFrame = picture("board-animated-" + callNum);
+              currentWindow = callNum % 2 === 0 ? "huniepop-win" : null;
+              const before = await guard.before(s, async () => {});
+              await guard.recheck(before, s);
+              executed.push(s);
+              currentFrame = picture("board-after-" + executed.length);
+              await guard.after(s, null, { arrived: true, settle: false });
+            }
+            return "The screen changed.";
+          },
+          shared: () => ({
+            id: 1,
+            scaleFactor: 1,
+            rotation: 0,
+            bounds: { x: 0, y: 0, width: 1280, height: 720 },
+          }),
+          reviewing: () => false,
+          reviewCount: () => 0,
+          media: async (kind, box) => {
+            if (kind === "zoom") {
+              // Live animation moved pixels between overview and zoom capture!
+              currentFrame = picture("board-zoom-animated");
+              return {
+                frame: currentFrame,
+                image: picture("closeup-board"),
+                region: box,
+              };
+            }
+            return currentFrame;
+          },
+          patchMatches: (a, b) => a === b,
+        }),
+      zoom: (box, _frame, bound) => bound.zoom(box),
+      done: (msg) => done.push(msg),
+      error: (msg) => errors.push(msg),
+    },
+    async () => {
+      callNum++;
+      if (callNum === 1) {
+        // Large 580x790 board zoom exceeding old 500x500 limit, with floats & extra gateway field!
+        return toolReply("hp-1", {
+          note: "Zooming board",
+          steps: [
+            {
+              action: "zoom",
+              x: 18.4,
+              y: 235.7,
+              w: 585.2,
+              h: 790.8,
+              settle: false,
+              effect: "none",
+            },
+          ],
+        });
+      }
+      if (callNum === 2) {
+        // Mistaken double-zoom while already zoomed -> must self-heal instead of crashing!
+        return toolReply("hp-2", {
+          steps: [
+            { action: "zoom", x: 100, y: 100, w: 300, h: 300, effect: "none" },
+          ],
+        });
+      }
+      if (callNum === 3) {
+        // Self-corrected close-up drag with boundary x=1000 clamping + trailing wait
+        return toolReply("hp-3", {
+          note: "Swap hearts",
+          steps: [
+            {
+              action: "drag",
+              x: 200,
+              y: 500,
+              toX: 1000,
+              toY: 500,
+              ms: 110,
+              effect: "none",
+            },
+            { action: "wait", ms: 1600, settle: true, effect: "none" },
+          ],
+        });
+      }
+      if (callNum === 4) {
+        // Two-click tile swap in one batch on full screen
+        return toolReply("hp-4", {
+          note: "Two-click swap",
+          steps: [
+            { action: "click", x: 240, y: 460, effect: "none" },
+            { action: "click", x: 315, y: 460, effect: "none" },
+            { action: "wait", ms: 1600, settle: true, effect: "none" },
+          ],
+        });
+      }
+      return textReply("本轮消除完成！");
+    },
+  );
+
+  await client.ask("帮我消除");
+  assert.deepEqual(errors, []);
+  assert.deepEqual(done, ["本轮消除完成！"]);
+  assert.equal(executed.length, 3);
+  assert.equal(executed[0].action, "drag");
+  assert.equal(executed[1].action, "click");
+  assert.equal(executed[2].action, "click");
+});

@@ -174,6 +174,11 @@ function windows() {
   const send = lib.func("uint32_t SendInput(uint32_t, const void *, int)");
   const active = lib.func("void *GetForegroundWindow()");
   const focus = lib.func("int SetForegroundWindow(void *)");
+  const windowAt = lib.func("void *WindowFromPoint(uint64_t)");
+  const ancestor = lib.func("void *GetAncestor(void *, uint32_t)");
+  const threadPid = lib.func(
+    "uint32_t GetWindowThreadProcessId(void *, _Out_ uint32_t *)",
+  );
   const classOf = lib.func("int GetClassNameW(void *, void *, int)");
   const keyboard = windowsKeyboard(lib.func("int16_t GetAsyncKeyState(int)"));
   const held = countPresses(keyboard);
@@ -205,6 +210,19 @@ function windows() {
   return {
     active,
     focus,
+    focusAt(p) {
+      const px = Math.round(p.x) >>> 0;
+      const py = Math.round(p.y) >>> 0;
+      const hit = windowAt((BigInt(py) << 32n) | BigInt(px));
+      if (!hit) return false;
+      const root = ancestor(hit, 2) || hit;
+      const fg = active();
+      if (fg && root === fg) return false;
+      const pid = [0];
+      threadPid(root, pid);
+      if (!pid[0] || pid[0] === process.pid) return false;
+      return Boolean(focus(root));
+    },
     // The taskbar has the keyboard for a moment while it moves between apps.
     passing(window) {
       const name = Buffer.alloc(64);
